@@ -1,0 +1,12 @@
+# Окружение
+.env
+__pycache__/
+*.pyc
+
+# Данные и логи
+logs/
+qdrant_storage/
+
+# IDE
+.idea/
+.vscode/
