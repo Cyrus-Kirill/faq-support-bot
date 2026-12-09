@@ -1,30 +1,41 @@
-from typing import Optional, Tuple, List
+from typing import Tuple, List, AsyncIterator
 from langchain_core.documents import Document
-from bot.retriever import create_retriever
+from langchain_qdrant import QdrantVectorStore
+from bot.indexer import build_retriever
 from bot.chain import create_llm_chain
-from typing import AsyncIterator
+
 
 class RAGService:
-    def __init__(self, vectorstore):
+    def __init__(self, vectorstore: QdrantVectorStore):
         self.vectorstore = vectorstore
         self.llm_chain = create_llm_chain()
 
-    def answer(self, question: str, category_filter: Optional[str] = None) -> Tuple[str, List[Document]]:
-        retriever = create_retriever(self.vectorstore, category_filter=category_filter)
+    def _get_retriever(self, operator: str, subtopic: str | None = None):
+        # Создает ретривер с фильтром по оператору и (опционально) по подразделу
+        return build_retriever(self.vectorstore, operator, subtopic)
+
+    def answer(
+        self, 
+        question: str, 
+        operator: str, 
+        subtopic: str | None = None
+    ) -> Tuple[str, List[Document]]:
+        """Синхронный ответ (для Streamlit)."""
+        retriever = self._get_retriever(operator, subtopic)
         docs = retriever.invoke(question)
-        context = "\n\n".join(doc.page_content for doc in docs)
+        context = "\n\n".join(d.page_content for d in docs)
         response = self.llm_chain.invoke({"context": context, "question": question})
         return response, docs
 
     async def astream_answer(
-        self,
-        question: str,
-        category_filter: Optional[str] = None,
+        self, 
+        question: str, 
+        operator: str, 
+        subtopic: str | None = None
     ) -> AsyncIterator[str]:
-        """Асинхронно возвращает токены ответа по мере генерации."""
-        retriever = create_retriever(self.vectorstore, category_filter=category_filter)
-        docs = await retriever.ainvoke(question)  # асинхронный поиск
-        context = "\n\n".join(doc.page_content for doc in docs)
-        # astream возвращает асинхронный итератор строк
+        """Асинхронный стриминг (для Telegram)."""
+        retriever = self._get_retriever(operator, subtopic)
+        docs = await retriever.ainvoke(question)
+        context = "\n\n".join(d.page_content for d in docs)
         async for chunk in self.llm_chain.astream({"context": context, "question": question}):
             yield chunk
