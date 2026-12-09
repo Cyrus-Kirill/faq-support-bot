@@ -1,7 +1,7 @@
 from typing import Optional
 from langchain_qdrant import QdrantVectorStore
-from langchain.retrievers.contextual_compression import ContextualCompressionRetriever
-from langchain.retrievers.document_compressors import CrossEncoderReranker
+from langchain_classic.retrievers.contextual_compression import ContextualCompressionRetriever
+from langchain_classic.retrievers.document_compressors import CrossEncoderReranker
 from langchain_community.cross_encoders import HuggingFaceCrossEncoder
 from qdrant_client import models
 from bot.config import settings
@@ -20,7 +20,9 @@ def create_retriever(vectorstore: QdrantVectorStore, category_filter: Optional[s
         )
 
     base_retriever = vectorstore.as_retriever(search_kwargs=search_kwargs)
-    cross_encoder = HuggingFaceCrossEncoder(model_name=settings.RERANKER_MODEL)
+    cross_encoder = HuggingFaceCrossEncoder(
+    model_name=settings.RERANKER_MODEL
+    )
     reranker = CrossEncoderReranker(model=cross_encoder, top_n=3)
 
     return ContextualCompressionRetriever(

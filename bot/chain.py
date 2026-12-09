@@ -24,10 +24,10 @@ def create_llm_chain():
 
     llm = ChatOpenAI(
         model="ministral-3-3b-reasoning-2512",
-        base_url="http://127.0.0.1:1235/v1",
+        base_url="http://127.0.0.1:1234/v1",
         api_key="ministral-3-3b-reasoning-2512",
         temperature=0,
-        max_tokens=1024,
+        max_tokens=512,
     )
 
     return prompt | llm | StrOutputParser()
