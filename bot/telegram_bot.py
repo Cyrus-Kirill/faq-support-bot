@@ -26,9 +26,9 @@ dp = Dispatcher()
 # --- СОСТОЯНИЕ ---
 available_operators = get_available_operators()
 OPERATOR_NAMES = {op: op.upper() for op in available_operators}
-user_operators = {}   # {chat_id: 'a1'}
-user_subtopics = {}   # {chat_id: 'Тариф «Драйв Анлим»'}
-last_answers = {}     # {chat_id: {operator, subtopic, question, answer}}
+user_operators = {}
+user_subtopics = {}
+last_answers = {}
 
 # --- Инициализация RAG ---
 docs = load_markdown_files()
@@ -46,7 +46,8 @@ if count == 0:
 
 rag = RAGService(vectorstore)
 
-# --- КЛАВИАТУРЫ ---
+
+# ============ КЛАВИАТУРЫ ============
 def operator_keyboard():
     buttons = [
         [types.InlineKeyboardButton(text=OPERATOR_NAMES[op], callback_data=f"op:{op}")]
@@ -54,25 +55,38 @@ def operator_keyboard():
     ]
     return types.InlineKeyboardMarkup(inline_keyboard=buttons)
 
+
+def compact_keyboard(operator: str):
+    """Компактный экран: одна кнопка 'Выберите тему' + 'Сменить раздел'."""
+    return types.InlineKeyboardMarkup(inline_keyboard=[
+        [types.InlineKeyboardButton(text="Выберите тему", callback_data=f"topics:{operator}")],
+        [types.InlineKeyboardButton(text="← Сменить раздел", callback_data="op:back")],
+    ])
+
+
 def subtopic_keyboard(operator: str):
+    """Полный список тем + кнопка '← Назад' в компактный экран."""
     subtopics = get_subtopics(structured, operator)
     buttons = []
     for i in range(0, len(subtopics), 2):
-        row = []
-        for j, s in enumerate(subtopics[i:i+2], start=i):
-            row.append(
-                types.InlineKeyboardButton(text=s[:40], callback_data=f"st:{operator}:{j}")
-            )
+        row = [
+            types.InlineKeyboardButton(text=s[:40], callback_data=f"st:{operator}:{j}")
+            for j, s in enumerate(subtopics[i:i+2], start=i)
+        ]
         buttons.append(row)
     buttons.append([
-        types.InlineKeyboardButton(text="← Назад к разделам", callback_data="op:back")
+        types.InlineKeyboardButton(text="← Назад", callback_data=f"op:{operator}")
     ])
     return types.InlineKeyboardMarkup(inline_keyboard=buttons)
 
-def back_keyboard():
+
+def subtopic_back_keyboard(operator: str):
+    """Кнопки под текстом подтемы: сменить тему или весь раздел."""
     return types.InlineKeyboardMarkup(inline_keyboard=[
-        [types.InlineKeyboardButton(text="← Сменить тему", callback_data="op:reselect")],
+        [types.InlineKeyboardButton(text="← Сменить тему", callback_data=f"topics:{operator}")],
+        [types.InlineKeyboardButton(text="← Сменить раздел", callback_data="op:back")],
     ])
+
 
 def feedback_keyboard():
     return types.InlineKeyboardMarkup(inline_keyboard=[
@@ -82,13 +96,15 @@ def feedback_keyboard():
         ]
     ])
 
+
 async def safe_edit(message: types.Message, text: str):
     try:
         await message.edit_text(text[:4000])
     except TelegramBadRequest:
         pass
 
-# --- ХЕНДЛЕРЫ ---
+
+# ============ ХЕНДЛЕРЫ ============
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_operators.pop(message.chat.id, None)
@@ -98,39 +114,53 @@ async def cmd_start(message: types.Message):
         reply_markup=operator_keyboard(),
     )
 
+
 @dp.callback_query(F.data.startswith("op:"))
 async def handle_operator(callback: types.CallbackQuery):
     value = callback.data.split(":", 1)[1]
-    
+    chat_id = callback.message.chat.id
+
     if value == "back":
-        user_operators.pop(callback.message.chat.id, None)
-        user_subtopics.pop(callback.message.chat.id, None)
-        await callback.message.edit_text("Выберите раздел:", reply_markup=operator_keyboard())
-    elif value == "reselect":
-        operator = user_operators.get(callback.message.chat.id)
-        if operator:
-            user_subtopics.pop(callback.message.chat.id, None)
-            await callback.message.edit_text(
-                f"Раздел: <b>{OPERATOR_NAMES[operator]}</b>.\nЗадайте вопрос, или выберите и получите информацию по теме:",
-                reply_markup=subtopic_keyboard(operator),
-                parse_mode="HTML",
-            )
-    else:
-        user_operators[callback.message.chat.id] = value
-        user_subtopics.pop(callback.message.chat.id, None)
+        user_operators.pop(chat_id, None)
+        user_subtopics.pop(chat_id, None)
         await callback.message.edit_text(
-            f"Раздел: <b>{OPERATOR_NAMES[value]}</b>.\nВыберите тему:",
-            reply_markup=subtopic_keyboard(value),
+            "Выберите раздел:",
+            reply_markup=operator_keyboard(),
+        )
+    else:
+        # value — это имя раздела (a1/mts/life)
+        user_operators[chat_id] = value
+        user_subtopics.pop(chat_id, None)
+        await callback.message.edit_text(
+            f"Раздел: <b>{OPERATOR_NAMES[value]}</b>.\n"
+            f"Задайте вопрос, или выберите и получите информацию по теме:",
+            reply_markup=compact_keyboard(value),
             parse_mode="HTML",
         )
     await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("topics:"))
+async def handle_topics(callback: types.CallbackQuery):
+    """Раскрывает полный список подтем выбранного раздела."""
+    operator = callback.data.split(":", 1)[1]
+    chat_id = callback.message.chat.id
+    user_operators[chat_id] = operator
+    user_subtopics.pop(chat_id, None)
+
+    await callback.message.edit_text(
+        f"Раздел: <b>{OPERATOR_NAMES[operator]}</b>.\nВыберите тему:",
+        reply_markup=subtopic_keyboard(operator),
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
 
 @dp.callback_query(F.data.startswith("st:"))
 async def handle_subtopic(callback: types.CallbackQuery):
     _, operator, value = callback.data.split(":", 2)
     chat_id = callback.message.chat.id
 
-    
     subtopics = get_subtopics(structured, operator)
     try:
         subtopic = subtopics[int(value)]
@@ -146,27 +176,26 @@ async def handle_subtopic(callback: types.CallbackQuery):
         parse_mode="HTML",
     )
 
-    # Собираем полный текст этого подраздела
+    # Отправляем полный текст этого подраздела
     subtopic_chunks = [
         c for c in structured
         if c.metadata.get("operator") == operator and c.metadata.get("h2") == subtopic
     ]
     full_text = "\n\n".join(c.page_content for c in subtopic_chunks)
 
-    # Отправляем текст (если длинный — разбиваем на части)
     if full_text:
         for i in range(0, len(full_text), 4000):
             await callback.message.answer(full_text[i:i+4000])
     else:
         await callback.message.answer("По этой теме пока нет сохранённого текста.")
 
-    # Приглашаем задать вопрос
+    # Приглашаем задать вопрос + кнопки смены темы/раздела
     await callback.message.answer(
         "Задайте ваш вопрос по этой теме.",
-        reply_markup=back_keyboard(),
+        reply_markup=subtopic_back_keyboard(operator),
     )
-
     await callback.answer()
+
 
 @dp.callback_query(F.data.startswith("fb:"))
 async def handle_feedback(callback: types.CallbackQuery):
@@ -188,20 +217,37 @@ async def handle_feedback(callback: types.CallbackQuery):
         with open("logs/feedback.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-    # Показываем оценку в чате
     emoji = "👍" if rating == "positive" else "👎"
+
+    # 1. Убираем кнопки, оставляя только текст с оценкой (сохраняется в истории)
     try:
         await callback.message.edit_text(f"Оцените ответ: {emoji}")
     except TelegramBadRequest:
         pass
 
+    # 2. Отправляем НОВОЕ сообщение с компактным меню
+    operator = user_operators.get(chat_id)
+    if operator:
+        await callback.message.answer(
+            f"Раздел: <b>{OPERATOR_NAMES[operator]}</b>.\n"
+            f"Задайте следующий вопрос, или выберите и получите информацию по теме:",
+            reply_markup=compact_keyboard(operator),
+            parse_mode="HTML",
+        )
+    else:
+        await callback.message.answer(
+            "Выберите раздел:",
+            reply_markup=operator_keyboard(),
+        )
+
     await callback.answer("Спасибо за отзыв!")
+
 
 @dp.message()
 async def handle_question(message: types.Message):
     operator = user_operators.get(message.chat.id)
     subtopic = user_subtopics.get(message.chat.id)
-    
+
     if operator is None:
         await message.answer("Сначала выберите раздел:", reply_markup=operator_keyboard())
         return
@@ -218,7 +264,7 @@ async def handle_question(message: types.Message):
                 await safe_edit(sent, full_text)
                 last_edit = time.monotonic()
         await safe_edit(sent, full_text)
-        
+
         # Сохраняем ответ и показываем кнопки оценки
         last_answers[message.chat.id] = {
             "operator": operator,
@@ -232,8 +278,10 @@ async def handle_question(message: types.Message):
         logging.exception("RAG streaming error")
         await safe_edit(sent, "Произошла ошибка. Попробуйте позже.")
 
+
 async def main():
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
