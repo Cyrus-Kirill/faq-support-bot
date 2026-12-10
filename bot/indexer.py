@@ -51,7 +51,7 @@ child_splitter = RecursiveCharacterTextSplitter(chunk_size=400, chunk_overlap=50
 
 cross_encoder = HuggingFaceCrossEncoder(
     model_name=settings.RERANKER_MODEL,
-    model_kwargs={"device": "cuda"},
+    model_kwargs={"device": "auto"},
 )
 reranker = CrossEncoderReranker(model=cross_encoder, top_n=5)
 
