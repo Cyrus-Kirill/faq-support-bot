@@ -21,7 +21,8 @@ def create_retriever(vectorstore: QdrantVectorStore, category_filter: Optional[s
 
     base_retriever = vectorstore.as_retriever(search_kwargs=search_kwargs)
     cross_encoder = HuggingFaceCrossEncoder(
-    model_name=settings.RERANKER_MODEL
+    model_name=settings.RERANKER_MODEL,
+    model_kwargs={"device": "cuda"}
     )
     reranker = CrossEncoderReranker(model=cross_encoder, top_n=3)
 
