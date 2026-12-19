@@ -13,6 +13,23 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models
 from bot.config import settings
 
+def _detect_reranker_device(preferred: str = "auto") -> str:
+    """
+    Определяет устройство для реранкера.
+    - "auto" → GPU, если доступна, иначе CPU
+    - "cuda" / "cpu" → как указано (если CUDA недоступна и указана cuda, откатится в cpu)
+    """
+    try:
+        import torch
+        if preferred == "auto":
+            return "cuda" if torch.cuda.is_available() else "cpu"
+        if preferred == "cuda" and not torch.cuda.is_available():
+            print("⚠️  CUDA недоступна — реранкер будет работать на CPU")
+            return "cpu"
+        return preferred
+    except Exception:
+        return "cpu"
+    
 def get_embeddings():
     return HuggingFaceEmbeddings(model_name=settings.EMBEDDING_MODEL)
 
@@ -49,11 +66,14 @@ docstore = create_kv_docstore(fs)
 parent_splitter = RecursiveCharacterTextSplitter(chunk_size=1500, chunk_overlap=100)
 child_splitter = RecursiveCharacterTextSplitter(chunk_size=400, chunk_overlap=50)
 
+_reranker_device = _detect_reranker_device(settings.RERANKER_DEVICE)
+print(f"🧠 Reranker device: {_reranker_device}")
+
 cross_encoder = HuggingFaceCrossEncoder(
     model_name=settings.RERANKER_MODEL,
-    model_kwargs={"device": "auto"},
+    model_kwargs={"device": _reranker_device},
 )
-reranker = CrossEncoderReranker(model=cross_encoder, top_n=5)
+reranker = CrossEncoderReranker(model=cross_encoder, top_n=settings.RERANKER_TOP_N)
 
 def get_indexer(vectorstore: QdrantVectorStore) -> ParentDocumentRetriever:
     """Возвращает ParentDocumentRetriever для индексации документов."""
@@ -65,7 +85,6 @@ def get_indexer(vectorstore: QdrantVectorStore) -> ParentDocumentRetriever:
     )
 
 def build_retriever(vectorstore: QdrantVectorStore, operator: str, subtopic: str | None = None):
-    """Ретривер с fallback: если по подразделу пусто — ищем по всему разделу."""
     must_conditions = [
         models.FieldCondition(
             key="metadata.operator",
@@ -80,60 +99,100 @@ def build_retriever(vectorstore: QdrantVectorStore, operator: str, subtopic: str
             )
         )
 
-    base = ParentDocumentRetriever(
-        vectorstore=vectorstore,
-        docstore=docstore,
-        child_splitter=child_splitter,
-        parent_splitter=parent_splitter,
-        search_kwargs={
-            "k": 12,
-            "filter": models.Filter(must=must_conditions),
-        },
-    )
-    retriever = ContextualCompressionRetriever(
+    primary = ContextualCompressionRetriever(
         base_compressor=reranker,
-        base_retriever=base,
+        base_retriever=ParentDocumentRetriever(
+            vectorstore=vectorstore,
+            docstore=docstore,
+            child_splitter=child_splitter,
+            parent_splitter=parent_splitter,
+            search_kwargs={
+                "k": settings.RETRIEVAL_K,
+                "filter": models.Filter(must=must_conditions),
+            },
+        ),
     )
 
-    # Fallback: если по подтеме пусто — вернуть ретривер по всему оператору
-    if subtopic:
-        fallback = ContextualCompressionRetriever(
-            base_compressor=reranker,
-            base_retriever=ParentDocumentRetriever(
-                vectorstore=vectorstore,
-                docstore=docstore,
-                child_splitter=child_splitter,
-                parent_splitter=parent_splitter,
-                search_kwargs={
-                    "k": 12,
-                    "filter": models.Filter(
-                        must=[models.FieldCondition(
-                            key="metadata.operator",
-                            match=models.MatchValue(value=operator),
-                        )]
-                    ),
-                },
-            ),
-        )
-        return _FallbackRetriever(primary=retriever, fallback=fallback)
-    return retriever
+    if not subtopic:
+        return primary
+
+    fallback = ContextualCompressionRetriever(
+        base_compressor=reranker,
+        base_retriever=ParentDocumentRetriever(
+            vectorstore=vectorstore,
+            docstore=docstore,
+            child_splitter=child_splitter,
+            parent_splitter=parent_splitter,
+            search_kwargs={
+                "k": settings.RETRIEVAL_K,
+                "filter": models.Filter(
+                    must=[models.FieldCondition(
+                        key="metadata.operator",
+                        match=models.MatchValue(value=operator),
+                    )]
+                ),
+            },
+        ),
+    )
+
+    return _ScoreFallbackRetriever(
+        primary=primary,
+        fallback=fallback,
+        min_score=settings.RETRIEVAL_SCORE_THRESHOLD,
+    )
 
 
-class _FallbackRetriever:
-    """Обёртка: если primary не нашёл документов — пробует fallback."""
+class _ScoreFallbackRetriever:
+    """
+    Обёртка над primary + fallback ретриверами.
+    
+    Логика:
+    - Сначала пробуем primary (с фильтром по subtopic).
+    - Если primary вернул пусто — идём в fallback.
+    - Если у результатов есть relevance_score, и он ниже порога — идём в fallback.
+    - Если score нет (например, старая версия LangChain) — не делаем fallback
+      (безопаснее вернуть что есть, чем дважды дёргать базу).
+    """
 
-    def __init__(self, primary, fallback):
+    def __init__(self, primary, fallback, min_score: float = 0.0):
         self.primary = primary
         self.fallback = fallback
+        self.min_score = min_score
+
+    @staticmethod
+    def _extract_scores(docs) -> list[float]:
+        """Достаёт scores из метаданных, если они там есть."""
+        scores: list[float] = []
+        for d in docs:
+            for key in ("relevance_score", "rerank_score", "score"):
+                val = d.metadata.get(key)
+                if val is not None:
+                    try:
+                        scores.append(float(val))
+                        break
+                    except (TypeError, ValueError):
+                        pass
+        return scores
+
+    def _should_fallback(self, docs) -> bool:
+        if not docs:
+            return True
+        scores = self._extract_scores(docs)
+        if not scores:
+            # Нет метрик — не можем судить. Не откатываемся.
+            return False
+        return max(scores) < self.min_score
 
     def invoke(self, query, **kwargs):
         docs = self.primary.invoke(query, **kwargs)
-        if not docs:
+        if self._should_fallback(docs):
+            print(f"🔄 Fallback triggered (best score below {self.min_score})")
             docs = self.fallback.invoke(query, **kwargs)
         return docs
 
     async def ainvoke(self, query, **kwargs):
         docs = await self.primary.ainvoke(query, **kwargs)
-        if not docs:
+        if self._should_fallback(docs):
+            print(f"🔄 Fallback triggered (best score below {self.min_score})")
             docs = await self.fallback.ainvoke(query, **kwargs)
         return docs
