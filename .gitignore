@@ -46,3 +46,8 @@ parent_docs/
 # Системные файлы
 .DS_Store
 Thumbs.db
+
+# Coverage
+.coverage
+coverage.xml
+htmlcov/
