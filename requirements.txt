@@ -10,3 +10,7 @@ qdrant-client
 sentence-transformers>=5.2.0
 streamlit
 python-dotenv
+pytest>=8.0
+pytest-asyncio>=0.23
+pytest-mock>=3.12
+pytest-cov>=5.0
