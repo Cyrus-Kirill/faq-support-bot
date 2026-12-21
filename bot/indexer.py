@@ -12,6 +12,59 @@ from langchain_core.retrievers import BaseRetriever
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
 from bot.config import settings
+from langchain_core.documents import Document
+from typing import Any, Optional
+from langchain_core.callbacks import Callbacks
+from langchain_core.documents import Document
+from langchain_classic.retrievers.document_compressors.base import BaseDocumentCompressor
+from pydantic import Field
+from sentence_transformers import CrossEncoder
+
+class ScoredReranker(BaseDocumentCompressor):
+    """
+    Реранкер на базе CrossEncoder, сохраняющий score в metadata['relevance_score'].
+
+    Наследуется от BaseDocumentCompressor — это обязательно, потому что
+    ContextualCompressionRetriever валидирует поле base_compressor через pydantic.
+    """
+
+    cross_encoder: Any = Field(description="sentence_transformers.CrossEncoder instance")
+    top_n: int = Field(default=5, description="How many documents to keep")
+
+    class Config:
+        arbitrary_types_allowed = True
+
+    def compress_documents(
+        self,
+        documents: list[Document],
+        query: str,
+        callbacks: Optional[Callbacks] = None,
+    ) -> list[Document]:
+        if not documents:
+            return []
+
+        pairs = [(query, doc.page_content) for doc in documents]
+        scores = self.cross_encoder.predict(pairs)
+
+        scored: list[Document] = []
+        for doc, score in zip(documents, scores):
+            scored.append(
+                Document(
+                    page_content=doc.page_content,
+                    metadata={**doc.metadata, "relevance_score": float(score)},
+                )
+            )
+
+        scored.sort(key=lambda d: d.metadata["relevance_score"], reverse=True)
+        return scored[: self.top_n]
+
+    async def acompress_documents(
+        self,
+        documents: list[Document],
+        query: str,
+        callbacks: Optional[Callbacks] = None,
+    ) -> list[Document]:
+        return self.compress_documents(documents, query, callbacks)
 
 def _detect_reranker_device(preferred: str = "auto") -> str:
     """
@@ -63,17 +116,29 @@ def build_vectorstore(collection_name: str = settings.QDRANT_COLLECTION) -> Qdra
 # --- ГЛОБАЛЬНЫЕ ОБЪЕКТЫ ДЛЯ PARENT-CHILD ---
 fs = LocalFileStore("./parent_docs")
 docstore = create_kv_docstore(fs)
-parent_splitter = RecursiveCharacterTextSplitter(chunk_size=1500, chunk_overlap=100)
-child_splitter = RecursiveCharacterTextSplitter(chunk_size=400, chunk_overlap=50)
+parent_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=settings.PARENT_CHUNK_SIZE,
+    chunk_overlap=settings.PARENT_CHUNK_OVERLAP,
+)
+child_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=settings.CHILD_CHUNK_SIZE,
+    chunk_overlap=settings.CHILD_CHUNK_OVERLAP,
+)
 
 _reranker_device = _detect_reranker_device(settings.RERANKER_DEVICE)
 print(f"🧠 Reranker device: {_reranker_device}")
 
-cross_encoder = HuggingFaceCrossEncoder(
-    model_name=settings.RERANKER_MODEL,
-    model_kwargs={"device": _reranker_device},
+cross_encoder = CrossEncoder(
+    settings.RERANKER_MODEL,
+    device=_reranker_device,
+    trust_remote_code=settings.RERANKER_TRUST_REMOTE_CODE,
+    max_length=512,
 )
-reranker = CrossEncoderReranker(model=cross_encoder, top_n=settings.RERANKER_TOP_N)
+
+reranker = ScoredReranker(
+    cross_encoder=cross_encoder,
+    top_n=settings.RERANKER_TOP_N,
+)
 
 def get_indexer(vectorstore: QdrantVectorStore) -> ParentDocumentRetriever:
     """Возвращает ParentDocumentRetriever для индексации документов."""
