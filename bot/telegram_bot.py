@@ -3,6 +3,7 @@ import logging
 import os
 import time
 import json
+import html
 from datetime import datetime
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.exceptions import TelegramBadRequest
@@ -15,6 +16,7 @@ from bot.loader import load_markdown_files, get_available_operators, get_subtopi
 from bot.splitter import build_chunks
 from bot.indexer import build_vectorstore, get_indexer
 from bot.rag_service import RAGService
+
 
 load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -98,8 +100,10 @@ def feedback_keyboard():
 
 
 async def safe_edit(message: types.Message, text: str):
+    # Экранируем HTML-символы, чтобы LLM не могла внедрить разметку
+    safe_text = html.escape(text, quote=False)
     try:
-        await message.edit_text(text[:4000])
+        await message.edit_text(safe_text[:4000], parse_mode="HTML")
     except TelegramBadRequest:
         pass
 
@@ -131,8 +135,10 @@ async def handle_operator(callback: types.CallbackQuery):
         # value — это имя раздела (a1/mts/life)
         user_operators[chat_id] = value
         user_subtopics.pop(chat_id, None)
+
+        safe_name = html.escape(OPERATOR_NAMES[value])
         await callback.message.edit_text(
-            f"Раздел: <b>{OPERATOR_NAMES[value]}</b>.\n"
+            f"Раздел: <b>{safe_name}</b>.\n"
             f"Задайте вопрос, или выберите и получите информацию по теме:",
             reply_markup=compact_keyboard(value),
             parse_mode="HTML",
@@ -148,8 +154,9 @@ async def handle_topics(callback: types.CallbackQuery):
     user_operators[chat_id] = operator
     user_subtopics.pop(chat_id, None)
 
+    safe_name = html.escape(OPERATOR_NAMES[operator])
     await callback.message.edit_text(
-        f"Раздел: <b>{OPERATOR_NAMES[operator]}</b>.\nВыберите тему:",
+        f"Раздел: <b>{safe_name}</b>.\nВыберите тему:",
         reply_markup=subtopic_keyboard(operator),
         parse_mode="HTML",
     )
@@ -170,9 +177,10 @@ async def handle_subtopic(callback: types.CallbackQuery):
 
     user_subtopics[chat_id] = subtopic
 
-    # Заменяем сообщение с кнопками на подтверждение выбора
+    
+    safe_subtopic = html.escape(subtopic)
     await callback.message.edit_text(
-        f"Выбрана тема: <b>{subtopic}</b>.",
+        f"Выбрана тема: <b>{safe_subtopic}</b>.",
         parse_mode="HTML",
     )
 
@@ -228,8 +236,9 @@ async def handle_feedback(callback: types.CallbackQuery):
     # 2. Отправляем НОВОЕ сообщение с компактным меню
     operator = user_operators.get(chat_id)
     if operator:
+        safe_name = html.escape(OPERATOR_NAMES[operator])
         await callback.message.answer(
-            f"Раздел: <b>{OPERATOR_NAMES[operator]}</b>.\n"
+            f"Раздел: <b>{safe_name}</b>.\n"
             f"Задайте следующий вопрос, или выберите и получите информацию по теме:",
             reply_markup=compact_keyboard(operator),
             parse_mode="HTML",
