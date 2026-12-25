@@ -1,11 +1,18 @@
-"""Directory loader with section tagging and subtopic extraction."""
+"""Directory loader with section tagging and subtopic extraction.
+
+Replaces langchain-community's DirectoryLoader/TextLoader (deprecated as
+part of the langchain-community sunset) with a tiny stdlib implementation.
+"""
 from __future__ import annotations
 
+import logging
 import os
+from pathlib import Path
 from typing import List
 
-from langchain_community.document_loaders import DirectoryLoader, TextLoader
 from langchain_core.documents import Document
+
+logger = logging.getLogger(__name__)
 
 
 def get_available_sections(data_dir: str = "data") -> List[str]:
@@ -23,45 +30,55 @@ def get_available_sections(data_dir: str = "data") -> List[str]:
     )
 
 
+def _iter_markdown_files(data_dir: str) -> List[Path]:
+    """Return sorted Markdown files under ``data_dir`` (recursive)."""
+    root = Path(data_dir)
+    if not root.is_dir():
+        return []
+    return sorted(root.rglob("*.md"))
+
+
 def load_markdown_files(data_dir: str = "data") -> List[Document]:
     """Load every Markdown file under ``data_dir`` and tag it with its section.
 
-    The section is taken from the immediate subfolder name. Files that do not
-    belong to any subfolder receive ``section="unknown"``.
+    Section = the first path component beneath ``data_dir`` (i.e. immediate
+    subfolder). Files directly in ``data_dir`` and files in folders that are
+    not recognised as a section get ``section="unknown"``.
     """
-    sections = set(get_available_sections(data_dir))
+    sections = get_available_sections(data_dir)
+    section_set = set(sections)
 
-    loader = DirectoryLoader(
-        data_dir,
-        glob="**/*.md",
-        loader_cls=TextLoader,
-        loader_kwargs={"encoding": "utf-8"},
-        show_progress=True,
+    docs: List[Document] = []
+    for path in _iter_markdown_files(data_dir):
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Failed to read %s: %s", path, exc)
+            continue
+
+        rel = path.relative_to(data_dir)
+        section = (
+            rel.parts[0]
+            if len(rel.parts) > 1 and rel.parts[0] in section_set
+            else "unknown"
+        )
+        docs.append(
+            Document(
+                page_content=content,
+                metadata={"source": path.as_posix(), "section": section},
+            )
+        )
+
+    logger.info(
+        "Loaded %d documents; sections: %s",
+        len(docs),
+        ", ".join(sections) if sections else "(none)",
     )
-    docs = loader.load()
-
-    for doc in docs:
-        source = (doc.metadata.get("source") or "").replace("\\", "/")
-        for section in sections:
-            if f"/{section}/" in source:
-                doc.metadata["section"] = section
-                break
-        else:
-            doc.metadata["section"] = "unknown"
-
     return docs
 
 
 def get_subtopics(structured_chunks: list[Document], section: str) -> list[str]:
-    """Return sorted unique ``h2`` headings for the given section.
-
-    Args:
-        structured_chunks: Chunks produced by :func:`build_chunks`.
-        section: Section name as stored in ``metadata["section"]``.
-
-    Returns:
-        Sorted list of unique subtopic strings, or an empty list if none found.
-    """
+    """Return sorted unique ``h2`` headings for the given section."""
     topics: set[str] = set()
     for chunk in structured_chunks:
         if chunk.metadata.get("section") == section:
