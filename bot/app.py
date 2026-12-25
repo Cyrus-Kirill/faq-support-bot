@@ -49,6 +49,15 @@ if "subtopic" not in st.session_state:
     st.session_state.subtopic = None
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "is_generating" not in st.session_state:
+    st.session_state.is_generating = False
+if "pending_question" not in st.session_state:
+    st.session_state.pending_question = None
+
+# Если is_generating=True, но pending_question пуст — состояние сломано, сбрасываем
+if st.session_state.is_generating and st.session_state.pending_question is None:
+    st.session_state.is_generating = False
+    st.warning("Предыдущая генерация была прервана. Задайте вопрос ещё раз.")
 
 # --- Экран выбора раздела ---
 if st.session_state.operator is None:
@@ -70,34 +79,43 @@ operator = st.session_state.operator
 display_name = OPERATOR_NAMES[operator]
 st.title(f"🤖 FAQ-бот {display_name}")
 
-# Получаем список подразделов для выбранного раздела
 subtopics = get_subtopics(structured, operator)
+
+# Сброс темы при смене оператора (ДО создания selectbox)
+if st.session_state.get("_last_operator") != operator:
+    st.session_state._last_operator = operator
+    st.session_state.subtopic = None
+    st.session_state.subtopic_select = "Все темы"
+
+if "subtopic_select" not in st.session_state:
+    st.session_state.subtopic_select = (
+        st.session_state.subtopic or "Все темы"
+    )
+
+def _on_subtopic_change():
+    val = st.session_state.subtopic_select
+    st.session_state.subtopic = None if val == "Все темы" else val
 
 with st.sidebar:
     st.header("Настройки")
-    st.write(f"Раздел: **{display_name}**")
+    st.write(f"Раздел: **{OPERATOR_NAMES[operator]}**")
 
-    # Выбор темы (подраздела)
-    subtopic_options = ["Все темы"] + subtopics
-    current_index = 0
-    if st.session_state.subtopic in subtopics:
-        current_index = subtopics.index(st.session_state.subtopic) + 1
-
-    selected = st.selectbox(
+    st.selectbox(
         "Тема:",
-        subtopic_options,
-        index=current_index,
+        ["Все темы"] + subtopics,
         key="subtopic_select",
+        on_change=_on_subtopic_change,
     )
-    # "Все темы" => None для фильтра
-    st.session_state.subtopic = None if selected == "Все темы" else selected
 
     if st.button("← Сменить раздел"):
+        # НЕ трогаем subtopic_select здесь — виджет уже создан.
+        # Сброс произойдёт при следующем выборе оператора (см. _last_operator выше).
         st.session_state.operator = None
         st.session_state.subtopic = None
+        st.session_state._last_operator = None
         st.session_state.messages = []
         st.rerun()
-
+        
 # --- 📄 БЛОК ОТОБРАЖЕНИЯ ТЕКСТА ПОДРАЗДЕЛА ---
 if st.session_state.subtopic:
     # Собираем все чанки, относящиеся к выбранному подразделу
@@ -139,27 +157,50 @@ for idx, message in enumerate(st.session_state.messages):
         if message["role"] == "assistant":
             col1, col2, _ = st.columns([1, 1, 8])
             with col1:
-                if st.button("👍", key=f"up_{idx}"):
+                if st.button(
+                    "👍",
+                    key=f"up_{idx}",
+                    disabled=st.session_state.is_generating,
+                ):
                     log_feedback(message, "positive")
                     st.toast("Спасибо!")
             with col2:
-                if st.button("👎", key=f"down_{idx}"):
+                if st.button(
+                    "👎",
+                    key=f"down_{idx}",
+                    disabled=st.session_state.is_generating,
+                ):
                     log_feedback(message, "negative")
                     st.toast("Спасибо, учтём.")
 
-# --- Ввод вопроса ---
-if prompt := st.chat_input("Задайте ваш вопрос по выбранной теме..."):
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
-
+# --- Обработка отложенного вопроса (blocking) ---
+if st.session_state.pending_question and st.session_state.is_generating:
     with st.chat_message("assistant"):
         with st.spinner("Ищу ответ..."):
-            response, docs = rag.answer(prompt, operator, st.session_state.subtopic)
-            st.markdown(response)
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": response,
-                "question": prompt,
-                "docs": docs,
-            })
+            try:
+                response, docs = rag.answer(
+                    st.session_state.pending_question,
+                    operator,
+                    st.session_state.subtopic,
+                )
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": response,
+                    "question": st.session_state.pending_question,
+                    "docs": docs,
+                })
+            finally:
+                st.session_state.is_generating = False
+                st.session_state.pending_question = None
+    # Ключевой фикс: перерисовать историю с активными кнопками и новым ответом
+    st.rerun()
+
+# --- Ввод вопроса ---
+if prompt := st.chat_input(
+    "Задайте ваш вопрос...",
+    disabled=st.session_state.is_generating,
+):
+    st.session_state.pending_question = prompt
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    st.session_state.is_generating = True
+    st.rerun()
