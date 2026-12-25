@@ -19,7 +19,7 @@ st.set_page_config(page_title="FAQ-бот", page_icon="🤖")
 
 @st.cache_resource
 def setup_rag_pipeline():
-    """Build (or reuse) the vector store and return both store and chunks."""
+    """Build (or reuse) the vector store; return both store and chunks."""
     docs = load_markdown_files()
     structured = build_chunks(docs)
     vectorstore = build_vectorstore()
@@ -42,6 +42,8 @@ rag = RAGService(vectorstore)
 
 available_sections = get_available_sections()
 SECTION_NAMES = {s: s.upper() for s in available_sections}
+ALL_SECTIONS_LABEL = "Все разделы"
+ALL_TOPICS_LABEL = "Все темы"
 
 # --- Session state ---
 if "section" not in st.session_state:
@@ -55,83 +57,88 @@ if "is_generating" not in st.session_state:
 if "pending_question" not in st.session_state:
     st.session_state.pending_question = None
 
-# Recover from an interrupted run (e.g. page reload during generation).
 if st.session_state.is_generating and st.session_state.pending_question is None:
     st.session_state.is_generating = False
     st.warning("Предыдущая генерация была прервана. Задайте вопрос ещё раз.")
 
-# --- Section picker ---
-if st.session_state.section is None:
-    st.title("🤖 FAQ-бот службы поддержки")
-    st.subheader("Выберите раздел")
-
-    cols = st.columns(len(available_sections))
-    for col, section in zip(cols, available_sections):
-        with col:
-            if st.button(
-                SECTION_NAMES[section],
-                use_container_width=True,
-                key=f"sec_{section}",
-            ):
-                st.session_state.section = section
-                st.session_state.subtopic = None
-                st.session_state.messages = []
-                st.rerun()
-    st.stop()
-
-# --- Main screen ---
-section = st.session_state.section
-display_name = SECTION_NAMES[section]
-st.title(f"🤖 FAQ-бот {display_name}")
-
-subtopics = get_subtopics(structured, section)
-
-# Reset the selected topic when the section changes.
-if st.session_state.get("_last_section") != section:
-    st.session_state._last_section = section
-    st.session_state.subtopic = None
-    st.session_state.subtopic_select = "Все темы"
-
-if "subtopic_select" not in st.session_state:
-    st.session_state.subtopic_select = st.session_state.subtopic or "Все темы"
-
-
-def _on_subtopic_change():
-    value = st.session_state.subtopic_select
-    st.session_state.subtopic = None if value == "Все темы" else value
-
-
+# --- Sidebar: optional section / subtopic filters ---
 with st.sidebar:
     st.header("Настройки")
-    st.write(f"Раздел: **{SECTION_NAMES[section]}**")
 
-    st.selectbox(
-        "Тема:",
-        ["Все темы"] + subtopics,
-        key="subtopic_select",
-        on_change=_on_subtopic_change,
+    # Section selector (None = all sections)
+    section_options = [ALL_SECTIONS_LABEL] + [SECTION_NAMES[s] for s in available_sections]
+    if st.session_state.section is None:
+        section_index = 0
+    else:
+        section_index = section_options.index(SECTION_NAMES[st.session_state.section])
+
+    section_display = st.selectbox(
+        "Раздел:",
+        section_options,
+        index=section_index,
+        key="section_select",
     )
 
-    if st.button("← Сменить раздел"):
-        # Do not touch subtopic_select here: the widget has already been
-        # created in this run. Reset happens on the next section change via
-        # the _last_section guard above.
-        st.session_state.section = None
+    if section_display == ALL_SECTIONS_LABEL:
+        new_section = None
+    else:
+        new_section = next(
+            s for s in available_sections if SECTION_NAMES[s] == section_display
+        )
+
+    if new_section != st.session_state.section:
+        st.session_state.section = new_section
         st.session_state.subtopic = None
-        st.session_state._last_section = None
+
+    # Subtopic selector: only when a section is chosen
+    if st.session_state.section:
+        subtopics = get_subtopics(structured, st.session_state.section)
+        if subtopics:
+            topic_options = [ALL_TOPICS_LABEL] + subtopics
+            if st.session_state.subtopic and st.session_state.subtopic in subtopics:
+                topic_index = topic_options.index(st.session_state.subtopic)
+            else:
+                topic_index = 0
+
+            topic_display = st.selectbox(
+                "Тема:",
+                topic_options,
+                index=topic_index,
+                key="subtopic_select",
+            )
+
+            if topic_display == ALL_TOPICS_LABEL:
+                st.session_state.subtopic = None
+            else:
+                st.session_state.subtopic = topic_display
+        else:
+            st.session_state.subtopic = None
+
+    st.divider()
+    if st.button("Очистить чат"):
         st.session_state.messages = []
         st.rerun()
 
-# --- Subtopic text preview ---
-if st.session_state.subtopic:
+    st.caption(
+        "Если раздел не выбран, поиск идёт по всем разделам. "
+        "Ключевые слова (например, «A1», «МТС», «life») определяются автоматически."
+    )
+
+# --- Header ---
+if st.session_state.section:
+    st.title(f"🤖 FAQ-бот {SECTION_NAMES[st.session_state.section]}")
+else:
+    st.title("🤖 FAQ-бот службы поддержки")
+
+# --- Subtopic preview ---
+if st.session_state.section and st.session_state.subtopic:
     subtopic_chunks = [
         c
         for c in structured
-        if c.metadata.get("section") == section
+        if c.metadata.get("section") == st.session_state.section
         and c.metadata.get("h2") == st.session_state.subtopic
     ]
     full_text = "\n\n".join(c.page_content for c in subtopic_chunks)
-
     if full_text:
         with st.expander(
             f"📄 Информация по теме: {st.session_state.subtopic}",
@@ -140,8 +147,7 @@ if st.session_state.subtopic:
             st.markdown(full_text)
     else:
         st.warning("По этой теме пока нет сохранённого текста.")
-
-st.divider()
+    st.divider()
 
 
 def log_feedback(message: dict, rating: str) -> None:
@@ -149,7 +155,7 @@ def log_feedback(message: dict, rating: str) -> None:
     os.makedirs("logs", exist_ok=True)
     entry = {
         "timestamp": datetime.now().isoformat(),
-        "section": section,
+        "section": st.session_state.section or "",
         "subtopic": st.session_state.subtopic or "",
         "question": message.get("question", ""),
         "answer": message["content"],
@@ -167,19 +173,11 @@ for idx, message in enumerate(st.session_state.messages):
         if message["role"] == "assistant":
             col1, col2, _ = st.columns([1, 1, 8])
             with col1:
-                if st.button(
-                    "👍",
-                    key=f"up_{idx}",
-                    disabled=st.session_state.is_generating,
-                ):
+                if st.button("👍", key=f"up_{idx}", disabled=st.session_state.is_generating):
                     log_feedback(message, "positive")
                     st.toast("Спасибо!")
             with col2:
-                if st.button(
-                    "👎",
-                    key=f"down_{idx}",
-                    disabled=st.session_state.is_generating,
-                ):
+                if st.button("👎", key=f"down_{idx}", disabled=st.session_state.is_generating):
                     log_feedback(message, "negative")
                     st.toast("Спасибо, учтём.")
 
@@ -190,7 +188,7 @@ if st.session_state.pending_question and st.session_state.is_generating:
             try:
                 response, docs = rag.answer(
                     st.session_state.pending_question,
-                    section,
+                    st.session_state.section,
                     st.session_state.subtopic,
                 )
                 st.session_state.messages.append(
@@ -204,7 +202,6 @@ if st.session_state.pending_question and st.session_state.is_generating:
             finally:
                 st.session_state.is_generating = False
                 st.session_state.pending_question = None
-    # Re-render history with active buttons and the freshly added answer.
     st.rerun()
 
 # --- Input ---
