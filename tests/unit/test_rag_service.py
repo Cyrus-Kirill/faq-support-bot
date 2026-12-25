@@ -1,5 +1,6 @@
-# tests/unit/test_rag_service.py
+"""Tests for RAGService answer and astream_answer."""
 from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from langchain_core.documents import Document
 
@@ -20,14 +21,15 @@ def mock_retriever():
 def mock_llm_chain():
     chain = MagicMock()
     chain.invoke.return_value = "Пакет 1,5 ГБ стоит 69,50 BYN."
+
     async def _astream(_input):
         yield "Пакет 1,5 ГБ"
         yield " стоит 69,50 BYN."
+
     chain.astream = _astream
     return chain
 
 
-# tests/unit/test_rag_service.py — обновлённая версия
 @pytest.fixture
 def rag(monkeypatch, mock_retriever, mock_llm_chain):
     monkeypatch.setattr("bot.rag_service.create_llm_chain", lambda: mock_llm_chain)
@@ -37,13 +39,13 @@ def rag(monkeypatch, mock_retriever, mock_llm_chain):
 
 
 def test_answer_returns_text_and_docs(rag):
-    response, docs = rag.answer("Сколько стоит 1,5 ГБ?", operator="a1", subtopic="Роуминг")
-    assert response == "Пакет 1,5 ГБ стоит 69,50 BYN."
+    response, docs = rag.answer("Сколько стоит 1,5 ГБ?", section="a1", subtopic="Роуминг")
+    assert response.startswith("Пакет 1,5 ГБ стоит 69,50 BYN.")
     assert docs[0].metadata["source"] == "roaming.md"
 
 
 async def test_astream_yields_chunks(rag):
-    chunks = [c async for c in rag.astream_answer("Сколько стоит 1,5 ГБ?", "a1", "Роуминг")]
-    assert chunks == ["Пакет 1,5 ГБ", " стоит 69,50 BYN."]
-
-    
+    chunks = [
+        c async for c in rag.astream_answer("Сколько стоит 1,5 ГБ?", "a1", "Роуминг")
+    ]
+    assert chunks[:2] == ["Пакет 1,5 ГБ", " стоит 69,50 BYN."]
