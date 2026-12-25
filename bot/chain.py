@@ -1,7 +1,10 @@
-# bot/chain.py
-from langchain_openai import ChatOpenAI
-from langchain_core.prompts import ChatPromptTemplate
+"""LLM chain factory for OpenAI-compatible chat endpoints (e.g. LM Studio)."""
+from __future__ import annotations
+
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
+
 from bot.config import settings
 
 SYSTEM_PROMPT = """Ты — ассистент службы поддержки мобильного оператора. Отвечай на вопрос пользователя, используя ТОЛЬКО предоставленный контекст.
@@ -19,10 +22,13 @@ SYSTEM_PROMPT = """Ты — ассистент службы поддержки �
 
 
 def create_llm_chain():
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", SYSTEM_PROMPT),
-        ("human", "{question}"),
-    ])
+    """Return a runnable that maps ``{context, question, language}`` to a string."""
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", SYSTEM_PROMPT),
+            ("human", "{question}"),
+        ]
+    )
     llm = ChatOpenAI(
         model=settings.LLM_MODEL,
         base_url=settings.LLM_BASE_URL,
