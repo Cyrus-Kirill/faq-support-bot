@@ -1,68 +1,70 @@
 # 🏢 FAQ Support Bot
 
-> RAG-ассистент службы поддержки мобильных операторов (A1, МТС, life:) с локальной LLM, parent-child retrieval, score-based fallback и сбором обратной связи.
+> RAG-ассистент службы поддержки мобильных операторов (A1, МТС, life:)) — локальная LLM, parent-child retrieval, сравнение разделов и сбор обратной связи.
 
-![Python](https://img.shields.io/badge/python-3.12+-blue)
+![Python](https://img.shields.io/badge/python-3.12-blue)
 ![LangChain](https://img.shields.io/badge/LangChain-0.3-green)
-![Qdrant](https://img.shields.io/badge/Qdrant-v1.15.1-red)
+![Qdrant](https://img.shields.io/badge/Qdrant-v1.15-red)
 ![LM Studio](https://img.shields.io/badge/LLM-local%20via%20LM%20Studio-purple)
 ![aiogram](https://img.shields.io/badge/aiogram-3.x-blue)
+![pytest](https://img.shields.io/badge/tests-pytest-success)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
-🇬🇧 [Read in English](README_EN.md)
+---
+
+## 📌 Обзор
+
+Проект реализует retrieval-augmented generation (RAG) ассистента для службы поддержки мобильных операторов. Система обрабатывает Markdown-файлы базы знаний, индексирует дочерние и родительские чанки в Qdrant и LocalFileStore, выполняет поиск с учётом раздела и кросс-энкодерным реранкером, а затем генерирует ответ с помощью локально развёрнутой LLM через LM Studio.
+
+Ассистент поддерживает вопросы на русском и английском языках, определяет релевантный раздел по тексту вопроса, умеет сравнивать несколько разделов за один вызов LLM и сохраняет оценки пользователей в формате JSONL.
+
+**Бизнес-задача**: заменить поиск по FAQ на основе ключевых слов для агентов поддержки. Пользователь задаёт вопрос на естественном языке; система находит ответ в базе знаний, соблюдает границы раздела и корректно обрабатывает вопросы вне темы.
+
+**Ключевые сценарии**
+
+- Пользователь задаёт вопрос без выбора раздела. Система определяет релевантные разделы по тексту вопроса либо ищет по всем разделам с метками `[SECTION]`.
+- Пользователь фиксирует раздел (`/a1`, `/mts`, `/life` в Telegram; выпадающий список в Streamlit), чтобы сузить область поиска.
+- Пользователь задаёт сравнительный вопрос — система делает один вызов LLM по контексту с метками `[SECTION]`.
+- Вопрос вне темы или попытка prompt injection получают локализованный отказ с телефоном поддержки оператора.
+- Каждый ответ можно оценить 👍/👎; оценка записывается в `logs/feedback.jsonl`.
+
+**Стек**: Python 3.12 · LangChain 0.3 · Qdrant (Docker) · Jina Reranker v2 · `intfloat/multilingual-e5-small` · LM Studio · Streamlit · aiogram 3.x · pytest
+
+> Предметная область (`a1`, `mts`, `life`) — это данные, а не код. Добавление ещё одной папки в `data/` делает ассистента применимым к любой структурированной FAQ-базе.
 
 ---
 
 ## 📑 Оглавление
 
-- [Что это](#-что-это)
-- [Ключевые особенности](#-ключевые-особенности)
+- [Обзор](#-обзор)
+- [Назначение проекта](#-назначение-проекта)
 - [Архитектура](#-архитектура)
-- [Технологический стек](#-технологический-стек)
+- [Ключевые особенности](#-ключевые-особенности)
+- [Безопасность](#-безопасность)
 - [Требования](#-требования)
 - [Конфигурация](#-конфигурация)
 - [Быстрый старт](#-быстрый-старт)
+- [Проверка](#-проверка)
 - [Тестирование](#-тестирование)
-- [Безопасность](#-безопасность)
-- [Наблюдаемость и оценка качества](#-наблюдаемость-и-оценка-качества)
 - [Структура проекта](#-структура-проекта)
+- [Логирование обратной связи](#-логирование-обратной-связи)
 - [Устранение проблем](#-устранение-проблем)
 - [Дорожная карта](#-дорожная-карта)
 - [Лицензия](#-лицензия)
 
 ---
 
-## 🎯 Что это
+## 🎯 Назначение проекта
 
-Бот, который отвечает на типовые вопросы клиентов по внутренним регламентам и инструкциям. Эмулирует реальную задачу бизнеса: оператор поддержки получает поток вопросов, а RAG-система находит ответ в базе знаний, цитирует источник и передаёт ответ в Streamlit (веб) или Telegram (мессенджер).
+Проект эмулирует реальную задачу службы поддержки: вопросы поступают на естественном языке; RAG-система находит ответ, цитирует контекст и соблюдает границы раздела, к которому относится вопрос.
 
-**Ключевые сценарии:**
-
-- Пользователь выбирает раздел (`A1` / `MTS` / `life:)`) и конкретную тему (тарифы, роуминг, eSIM, поддержка).
-- Бот показывает полный текст выбранной темы и предлагает задать вопрос.
-- Ответ генерируется **локально** (LM Studio + OpenAI-совместимая модель) — без отправки данных в облако.
-- Оценка ответа 👍/👎 сохраняется в структурированный лог (`logs/feedback.jsonl`) для анализа качества.
-
----
-
-## ✨ Ключевые особенности
-
-- 🔍 **Parent-Child Retrieval (Small-to-Big)** — поиск по мелким дочерним чанкам (~400 символов), в LLM передаются крупные родительские (~1000 символов) с метаданными.
-- 🌐 **Автоопределение языка (RU/EN)** — бот отвечает на языке вопроса: русский → русский, английский → английский. Отказ Input Guard также локализован.
-- 🎛 **Фильтрация по метаданным** — три уровня: раздел → тема (`h2`) → конкретный вопрос. Работает на payload-индексах Qdrant.
-- 🔄 **Score-based fallback** — если лучший результат реранкера ниже `RETRIEVAL_SCORE_THRESHOLD`, поиск автоматически расширяется до всего раздела оператора.
-- 🎯 **Кастомизированный реранкер** — `ScoredReranker` (подкласс `BaseDocumentCompressor`) сохраняет `relevance_score` в метаданные документа, что позволяет реализовать пороговую логику fallback.
-- ⚡ **GPU-ускорение** — реранкер на CUDA, эмбеддинги на CUDA. Устройство выбирается автоматически (`RERANKER_DEVICE=auto`).
-- 🛡 **Input Guard** — regex-префильтр блокирует очевидные prompt injection до вызова LLM.
-- 🧼 **Санитизация вывода** — `html.escape` для динамических строк в Telegram.
-- 🤖 **Единый RAG-сервис** — Streamlit и Telegram используют общий `RAGService` (принцип DRY).
-- 🧪 **Тесты** — `pytest` с покрытием guard, loader, splitter, reranker, score fallback, rag_service.
+Ассистент рассчитан на локальное развёртывание. LLM, эмбеддинги и реранкер работают на локальной машине; база знаний и логи обратной связи остаются под контролем оператора.
 
 ---
 
 ## 🏗 Архитектура
 
-Система построена как **единый RAG-пайплайн**, доступный через два независимых интерфейса — Streamlit (веб) и Telegram (мессенджер). Оба используют общий `RAGService`, что гарантирует одинаковое качество ответов и упрощает поддержку.
+Система построена как единый RAG-пайплайн, доступный через два независимых интерфейса — Streamlit (веб) и Telegram (мессенджер). Оба интерфейса используют общий `RAGService`, что обеспечивает одинаковое качество ответов и упрощает поддержку.
 
 ```mermaid
 flowchart TB
@@ -75,7 +77,7 @@ flowchart TB
 
     subgraph INGEST["⚙️ Ingestion Pipeline"]
         direction TB
-        L["Loader<br/><i>DirectoryLoader + operator tagging</i>"]
+        L["Loader<br/><i>stdlib walker + section tagging</i>"]
         S["Chunker<br/><i>MarkdownHeaderTextSplitter</i>"]
         I["Indexer<br/><i>ParentDocumentRetriever</i>"]
         L --> S --> I
@@ -83,19 +85,18 @@ flowchart TB
 
     subgraph STORAGE["💾 Storage"]
         direction TB
-        Q[("Qdrant<br/><b>children · 400 chars</b><br/>payload: operator, h2")]
+        Q[("Qdrant<br/><b>children · 400 chars</b><br/>payload: section, h2")]
         FS[("LocalFileStore<br/><b>parents · 1000 chars</b>")]
     end
 
     subgraph RETRIEVAL["🔍 Retrieval & Generation"]
         direction TB
-        R["Retriever<br/><i>filter: operator + h2</i>"]
+        G["Input Guard<br/><i>regex prefilter</i>"]
+        R["Retriever<br/><i>filter: section + h2</i>"]
         RR["Reranker<br/><i>Jina Reranker v2 (GPU)</i>"]
         CTX["Context Assembly<br/><i>top-5 parent chunks</i>"]
-        GUARD["Input Guard<br/><i>regex prefilter</i>"]
         LLM["LLM<br/><i>local via LM Studio</i>"]
-        GUARD --> R
-        R --> RR --> CTX --> LLM
+        G --> R --> RR --> CTX --> LLM
     end
 
     subgraph UI["💬 User Interfaces"]
@@ -114,7 +115,7 @@ flowchart TB
     DATA --> INGEST
     I -->|"write children"| Q
     I -->|"write parents"| FS
-    UI --> GUARD
+    UI --> G
     Q --> R
     FS --> CTX
     LLM --> UI
@@ -135,20 +136,23 @@ flowchart TB
     class LOGS logs
 ```
 
-> 📝 **Описание**: Markdown-документы проходят через Ingestion Pipeline (Loader → Chunker → Indexer) и попадают в два хранилища: Qdrant (дочерние чанки для поиска) и LocalFileStore (родительские чанки для контекста). Запрос пользователя проходит через Input Guard, затем Retriever → Reranker → Context Assembly → LLM. Оценки пишутся в JSONL-лог.
+> 📝 **Описание**: Markdown-документы проходят через Ingestion Pipeline (Loader → Chunker → Indexer) и попадают в два хранилища: Qdrant (дочерние чанки для поиска) и LocalFileStore (родительские чанки для контекста). Запрос пользователя проходит через Input Guard, затем Retriever → Reranker → Context Assembly → LLM. Оценки записываются в JSONL-лог.
 
 | Компонент | Технология | Назначение |
 |---|---|---|
-| **Loader** | `DirectoryLoader` + `TextLoader` | Читает `.md` из `data/`, тегирует по имени папки (`operator`) |
-| **Splitter** | `MarkdownHeaderTextSplitter` → `ParentDocumentRetriever` | Сохраняет иерархию заголовков, индексирует children, отдаёт parents |
-| **Embedder** | `intfloat/multilingual-e5-small` | Мультиязычная модель, поддержка русского |
-| **VectorDB** | Qdrant v1.15.1 (Docker) | Payload-индексы на `metadata.operator` и `metadata.h2` |
-| **Reranker** | `jinaai/jina-reranker-v2-base-multilingual` (GPU) | Переранжирование, возвращает нормализованные scores (0…1) |
-| **LLM** | Любая OpenAI-совместимая модель в LM Studio | Полностью локально |
-| **UI** | Streamlit + Aiogram 3.x | Web и Telegram из одного пайплайна |
-| **Security** | `bot/guards.py` + `html.escape` | Input Guard + санитизация Telegram |
+| **Loader** | stdlib `rglob` + `pathlib` | Читает `.md` из `data/`; проставляет `metadata["section"]` из первой папки под `data/` и `metadata["source"]` как POSIX-путь |
+| **Chunker** | `MarkdownHeaderTextSplitter` | Режет по `#`, `##`, `###`; сохраняет иерархию заголовков в `metadata["h1"]`, `metadata["h2"]`, `metadata["h3"]` |
+| **Indexer** | `ParentDocumentRetriever` | Индексирует 400-символьных children в Qdrant, хранит 1000-символьных parents в LocalFileStore |
+| **Embedder** | `intfloat/multilingual-e5-small` | Мультиязычная модель эмбеддингов, подходит для русского и английского |
+| **VectorDB** | Qdrant v1.15 (Docker) | Хранит векторы children; payload-индекс на `metadata.section` для фильтрации |
+| **Reranker** | `jinaai/jina-reranker-v2-base-multilingual` (GPU) | Переранжирует кандидатов и возвращает нормализованные scores в `[0, 1]`; scores сохраняются в metadata |
+| **LLM** | Любая OpenAI-совместимая модель в LM Studio | Локальная генерация ответа; без зависимости от облака |
+| **UI** | Streamlit + aiogram 3.x | Web и Telegram используют один `RAGService` |
+| **Security** | `bot/guards.py` + `html.escape` | Префильтр prompt injection и санитизация HTML в Telegram |
 
 ### 🔄 Путь одного запроса
+
+Диаграмма иллюстрирует обработку вопроса при зафиксированном разделе:
 
 ```mermaid
 sequenceDiagram
@@ -163,33 +167,34 @@ sequenceDiagram
     participant LLM as 🤖 LLM<br/>(LM Studio)
 
     U->>UI: "Сколько стоит 1,5 ГБ?"
-    UI->>RS: answer(question, operator="a1", subtopic="Роуминг")
+    UI->>RS: answer(question, section="a1")
     RS->>GD: check_prompt_injection(question)
     alt Injection detected
         GD-->>RS: True
-        RS-->>UI: "Не могу обработать запрос"
+        RS-->>UI: localized refusal + phone
     else Legitimate question
         GD-->>RS: False
-        RS->>QD: search k=12 · filter(operator=a1, h2=Роуминг)
+        RS->>RS: detect_language(question) → "ru"
+        RS->>QD: search k=12 · filter(section="a1", h2="Roaming")
         QD-->>RS: 12 child chunks
-        alt Max relevance_score < 0.3
-            RS->>QD: fallback: filter(operator=a1)
+        alt max relevance_score < 0.3
+            RS->>QD: fallback · filter(section="a1")
             QD-->>RS: 12 child chunks (whole section)
         end
         RS->>FS: lookup parents by child IDs
         FS-->>RS: parent chunks (1000 chars)
         RS->>RR: rerank 12 → top 5
         RR-->>RS: 5 best parents with scores
-        RS->>LLM: prompt(context, question)
+        RS->>LLM: prompt(context, question, language)
         LLM-->>RS: stream tokens
-        RS-->>UI: astream()
+        RS-->>UI: astream() + footer with phone 150
         UI-->>U: typing… → final answer
     end
     U->>UI: 👍 / 👎
     UI->>UI: append to logs/feedback.jsonl
 ```
 
-> 📝 **Описание**: RAGService проверяет вопрос через Input Guard. Если инъекция — возвращается отказ без вызова LLM. Иначе — поиск в Qdrant с фильтром, fallback при низких score, реранкинг, генерация ответа. Оценка сохраняется в лог.
+> 📝 **Описание**: Input Guard выполняется первым; заблокированный вопрос не доходит ни до ретривера, ни до LLM. В остальных случаях выполняется поиск с фильтром по разделу и опциональному подразделу. Если максимальный score ниже `RETRIEVAL_SCORE_THRESHOLD`, срабатывает fallback, расширяющий поиск на весь раздел. Родительские чанки извлекаются из LocalFileStore, переранжируются и передаются в LLM. Ответ стримится пользователю. Телефон оператора добавляется, если LLM его не вставила.
 
 ### 🌳 Parent-Child Retrieval (Small-to-Big)
 
@@ -197,21 +202,17 @@ sequenceDiagram
 flowchart TD
     subgraph Indexing["⚙️ Indexing Phase (Offline)"]
         direction TB
-        Doc["📄 Document: data/a1/roaming.md"]
-        
-        Parent["📦 PARENT Chunk (1000 chars)<br/>- Roaming 500 MB: 48.50 BYN<br/>- Roaming 1.5 GB: 69.50 BYN<br/>- Roaming 3 GB: 109.50 BYN"]
-        
-        Child1["🔹 Child 1 (400 chars)<br/>- Roaming 500 MB: 48.50 BYN<br/>- Roaming 1.5 GB: 69.50 BYN"]
-        Child2["🔹 Child 2 (400 chars)<br/>- Roaming 3 GB: 109.50 BYN<br/>- Roaming TOP 1 GB: 21.00 BYN"]
-        Child3["🔹 Child 3 (400 chars)<br/>- Roaming TOP 5 GB: 48.00 BYN"]
-        
-        DB[("💾 Qdrant<br/>Stores child vectors + payload<br/>(operator, h2)")]
-        
-        Doc -->|"MarkdownHeaderTextSplitter<br/>(Parent: 1000 chars)"| Parent
-        Parent -->|"RecursiveCharacterTextSplitter<br/>(Child: 400 chars)"| Child1
-        Parent -->|"RecursiveCharacterTextSplitter<br/>(Child: 400 chars)"| Child2
-        Parent -->|"RecursiveCharacterTextSplitter<br/>(Child: 400 chars)"| Child3
-        
+        Doc["📄 data/a1/roaming.md"]
+        Parent["📦 PARENT chunk (1000 chars)<br/>- Roaming 500 MB: 48.50 BYN<br/>- Roaming 1.5 GB: 69.50 BYN<br/>- Roaming 3 GB: 109.50 BYN"]
+        Child1["🔹 Child 1 (400 chars)"]
+        Child2["🔹 Child 2 (400 chars)"]
+        Child3["🔹 Child 3 (400 chars)"]
+        DB[("💾 Qdrant<br/>child vectors + payload<br/>(section, h2)")]
+
+        Doc -->|"MarkdownHeaderTextSplitter"| Parent
+        Parent -->|"RecursiveCharacterTextSplitter(400)"| Child1
+        Parent -->|"RecursiveCharacterTextSplitter(400)"| Child2
+        Parent -->|"RecursiveCharacterTextSplitter(400)"| Child3
         Child1 --> DB
         Child2 --> DB
         Child3 --> DB
@@ -219,15 +220,15 @@ flowchart TD
 
     subgraph Querying["🔍 Query Phase (Online)"]
         direction TB
-        Query["❓ User Query:<br/>'Сколько стоит 1,5 ГБ?'"]
-        Match["🎯 Matched Child (ID #42)"]
-        Store[("📁 LocalFileStore<br/>(Stores Parent texts)")]
-        Context["📄 Full Parent Context<br/>(1000 chars for LLM)"]
-        
-        Query -.->|"1. Vector Search"| DB
-        DB -.->|"2. Returns Child ID"| Match
-        Match -->|"3. Map Child → Parent"| Store
-        Store -->|"4. Fetch Parent Text"| Context
+        Query["❓ 'How much is 1.5 GB?'"]
+        Match["🎯 Matched child (ID #42)"]
+        Store[("📁 LocalFileStore<br/>(parents)")]
+        Context["📄 Parent context<br/>(1000 chars → LLM)"]
+
+        Query -.->|"1. vector search"| DB
+        DB -.->|"2. child ID"| Match
+        Match -->|"3. child → parent"| Store
+        Store -->|"4. parent text"| Context
     end
 
     classDef docStyle fill:#e1f5ff,stroke:#0288d1,stroke-width:2px
@@ -243,54 +244,58 @@ flowchart TD
     class Query,Match,Context queryStyle
 ```
 
-> 📝 **Описание**: Исходный документ режется на родительские чанки (`PARENT_CHUNK_SIZE=1000`), затем каждый родитель — на дочерние (`CHILD_CHUNK_SIZE=400`). В Qdrant индексируются только дочерние векторы. При запросе находится дочерний чанк, по его ID достаётся родительский текст для LLM.
+> 📝 **Описание**: Документы режутся на родительские чанки (`PARENT_CHUNK_SIZE=1000`), затем на дочерние (`CHILD_CHUNK_SIZE=400`). В Qdrant индексируются только дочерние чанки. При запросе находится лучший дочерний чанк, а его родитель извлекается из LocalFileStore для передачи в LLM.
 
-### 🧭 Многоуровневая навигация (UX)
+### 🧭 Маршрутизация по разделам
+
+Диаграмма иллюстрирует, как вопрос сопоставляется с одним, несколькими или всеми разделами:
 
 ```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> ChooseOperator
-    ChooseOperator: 🏢 Choose Section<br/>A1 · MTS · life:)
-    ChooseOperator --> CompactScreen: select section
-    
-    CompactScreen: 📋 Compact Screen<br/>"Choose topic"<br/>"Change section"
-    
-    CompactScreen --> ChooseTopic: "Choose topic"
-    CompactScreen --> ChooseOperator: "Change section"
-    
-    ChooseTopic: 📑 Topic List<br/>(h2 from documents)
-    ChooseTopic --> ShowTopic: select topic
-    ChooseTopic --> CompactScreen: "← Back"
-    
-    ShowTopic: 📄 Full Topic Text<br/>+ "Ask your question"
-    ShowTopic --> Answering: user asks question
-    ShowTopic --> ChooseTopic: "Change topic"
-    ShowTopic --> ChooseOperator: "Change section"
-    
-    Answering: 🤖 Streaming Answer<br/>1.5s throttle
-    Answering --> RateAnswer: "Rate the answer:"
-    RateAnswer --> PersistRating: 👍 / 👎
-    PersistRating --> CompactScreen: new message<br/>with menu
+flowchart TD
+    Q["❓ Question text"] --> P{"Section pinned?<br/>(/a1, /mts, /life or sidebar)"}
+    P -->|yes| Pinned["sections = [pinned]<br/>+ any other mentioned"]
+    P -->|no| M{"Section names in text?"}
+    M -->|"2+ found"| Multi["sections = detected<br/>(multi-section path)"]
+    M -->|"1 found"| Single["sections = [detected]<br/>(single-section path)"]
+    M -->|none| All["sections = all available<br/>(labeled context)"]
+
+    Pinned --> Path["Retrieve per section<br/>Label chunks [SECTION]<br/>One LLM call"]
+    Multi --> Path
+    Single --> Path
+    All --> Path
+    Path --> Ans["LLM answer + footer<br/>with section phones"]
 ```
 
-> 📝 **Описание**: Пользователь выбирает раздел, затем видит компактный экран с кнопкой «Выберите тему». Список тем — заголовки `h2` из документов. После выбора темы бот показывает полный текст и предлагает задать вопрос. Получив ответ и оценку, пользователь возвращается на компактный экран без `/start`.
+> 📝 **Описание**: Multi-section путь используется для сравнительных вопросов, например «compare A1 and MTS tariffs». Чанки каждого упомянутого раздела помечаются префиксами `[A1]`, `[MTS]` или `[LIFE]`, и один вызов LLM позволяет модели рассуждать сразу по нескольким разделам.
 
 ---
 
-## 🧰 Технологический стек
+## ✨ Ключевые особенности
 
-| Слой | Технология | Версия |
-|---|---|---|
-| Runtime | Python | 3.12+ |
-| RAG Framework | LangChain + langchain-classic | 0.3.x |
-| Vector DB | Qdrant (Docker) | v1.15.1 |
-| Embeddings | `intfloat/multilingual-e5-small` | — |
-| Reranker | `jinaai/jina-reranker-v2-base-multilingual` | — |
-| LLM | LM Studio (OpenAI-compatible) | any |
-| Telegram | aiogram | 3.x |
-| Web UI | Streamlit | 1.40+ |
-| Tests | pytest + pytest-asyncio + pytest-mock | — |
+- 🔍 **Parent-Child retrieval** — индексируются 400-символьные children; в LLM передаются 1000-символьные parents.
+- 🎯 **Реранкер с сохранением score** — `ScoredReranker` (подкласс `BaseDocumentCompressor`) записывает `relevance_score` в metadata.
+- 🔄 **Score-based fallback** — если лучший score ниже `RETRIEVAL_SCORE_THRESHOLD`, поиск расширяется на весь раздел.
+- 🔀 **Сравнение нескольких разделов** — один вызов LLM по контексту с метками `[SECTION]`.
+- 🎛 **Фильтрация по metadata** — фильтры по `section` (payload-индекс в Qdrant) и по `h2` (подраздел).
+- 🌐 **Авто RU/EN** — `detect_language()` управляет отказом, футером и промптом LLM.
+- 🛡 **Input Guard** — RU/EN regex-префильтр (`bot/guards.py`) выполняется до ретривера и LLM.
+- 📞 **Телефон поддержки по разделу** — `CONTACT_PHONES` в `.env`, добавляется к ответам и отказам.
+- ⚡ **GPU-ускорение** — `RERANKER_DEVICE=auto` выбирает CUDA при наличии и откатывается в CPU иначе.
+- 🤖 **Одно ядро, два интерфейса** — Streamlit и Telegram используют `RAGService`.
+- 📊 **Обратная связь** — 👍/👎 в обоих интерфейсах → `logs/feedback.jsonl`.
+- 🧪 **Тесты** — pytest unit и integration; внешние сервисы замоканы в unit-тестах.
+
+---
+
+## 🔐 Безопасность
+
+- **Input Guard** — `bot/guards.py:check_prompt_injection()` блокирует очевидные prompt-injection попытки (RU/EN-паттерны) до вызова ретривера или LLM. Отказ локализован и включает телефон оператора.
+- **HTML escaping** — динамические строки в Telegram (`full_text`, имена разделов, темы) проходят через `html.escape(text, quote=False)` перед `edit_text(..., parse_mode="HTML")`.
+- **Контакты в `.env`** — `CONTACT_PHONES` и `CONTACT_PHONE_DEFAULT` — это конфигурация, а не код.
+- **Qdrant привязан к `127.0.0.1`** — `docker-compose.yml` публикует только `127.0.0.1:6333:6333`, поэтому векторная БД недоступна из сети.
+- **Никаких захардкоженных секретов** — API-ключи и токены хранятся в `.env`, исключённом через `.gitignore`.
+
+Пока не закрыто: семантический классификатор поверх regex, per-user rate limiting, маскирование PII в логе обратной связи. См. [Дорожную карту](#-дорожная-карта).
 
 ---
 
@@ -299,21 +304,22 @@ stateDiagram-v2
 | Компонент | Версия | Обязательно? |
 |---|---|---|
 | Python | 3.12+ | ✅ |
-| Docker + docker-compose | любые современные | ✅ (Qdrant) |
+| Docker | современный | ✅ (Qdrant) |
 | NVIDIA GPU + CUDA | драйвер 535+ | ⚠️ рекомендуется (реранкер) |
 | LM Studio | последняя | ✅ (локальная LLM) |
-| Telegram Bot Token | — | ✅ (для Telegram UI) |
+| Telegram bot token | — | ✅ (только для Telegram UI) |
 
-> **Заметка о моделях**:
-> - **LLM**: любая OpenAI-совместимая модель в LM Studio. Для текстового RAG рекомендуется `qwen2.5-7b-instruct`, `llama-3.1-8b-instruct` или `gemma-2-9b-it` (Q4_K_M). Vision-language варианты (например, `qwen2.5-vl-7b`) работают, но тратят VRAM впустую.
-> - **Эмбеддинги**: по умолчанию `intfloat/multilingual-e5-small` — быстрая и компактная. Для максимального recall по русскому — `BAAI/bge-m3` (требует переиндексации).
-> - **Реранкер**: по умолчанию `jinaai/jina-reranker-v2-base-multilingual` (быстрая, возвращает нормализованные score). Альтернатива — `BAAI/bge-reranker-v2-m3` (логиты −10…+10).
+**Примечания по моделям**
+
+- **LLM** — любая OpenAI-совместимая модель в LM Studio. Для текстового RAG: `qwen2.5-7b-instruct`, `llama-3.1-8b-instruct`, `gemma-2-9b-it` (Q4_K_M). Vision-language варианты работают, но расходуют VRAM впустую.
+- **Embeddings** — по умолчанию `intfloat/multilingual-e5-small` (размерность 384, быстрая, подходит для русского). Для большего recall: `BAAI/bge-m3` (размерность 1024, требуется переиндексация).
+- **Reranker** — по умолчанию `jinaai/jina-reranker-v2-base-multilingual` (быстрая, нормализованные scores `[0,1]`). Альтернатива: `BAAI/bge-reranker-v2-m3` (логиты, `-10…+10`).
 
 ---
 
 ## ⚙️ Конфигурация
 
-Все настройки читаются из `.env` через `bot/config.py` (`Settings`).
+Все настройки хранятся в `.env` и читаются один раз через `bot/config.py:Settings`.
 
 ```env
 # =====================================================
@@ -363,25 +369,35 @@ RERANKER_TOP_N=5
 # =====================================================
 RETRIEVAL_K=12
 RETRIEVAL_SCORE_THRESHOLD=0.3
+
+# =====================================================
+# --- Contacts ---
+# =====================================================
+CONTACT_PHONES={"a1":"150","mts":"0890","life":"909"}
+CONTACT_PHONE_DEFAULT=
+
+# =====================================================
+# --- Section auto-detection ---
+# =====================================================
+SECTION_KEYWORDS={"a1":["a1","а1"],"mts":["мтс","mts"],"life":["life","лайф"]}
 ```
 
-| Переменная | Смысл | Дефолт |
+| Переменная | Назначение | Значение по умолчанию |
 |---|---|---|
-| `QDRANT_URL` | Адрес Qdrant | `http://localhost:6333` |
-| `QDRANT_COLLECTION` | Имя коллекции | `faq_docs` |
-| `PARENT_CHUNK_SIZE` / `PARENT_CHUNK_OVERLAP` | Размер родительского чанка / перекрытие | `1000` / `100` |
-| `CHILD_CHUNK_SIZE` / `CHILD_CHUNK_OVERLAP` | Размер дочернего чанка / перекрытие | `400` / `50` |
-| `LLM_BASE_URL` | Endpoint LM Studio | `http://127.0.0.1:1234/v1` |
-| `LLM_MODEL` | Имя модели в LM Studio | — |
-| `LLM_MAX_TOKENS` | Лимит генерации | `512` |
-| `EMBEDDING_MODEL` | HF-id модели эмбеддингов | `intfloat/multilingual-e5-small` |
-| `RERANKER_MODEL` | HF-id модели реранкера | `jinaai/jina-reranker-v2-base-multilingual` |
-| `RERANKER_DEVICE` | `auto` / `cuda` / `cpu` | `auto` |
-| `RERANKER_TOP_N` | Сколько документов оставить после реранкера | `5` |
-| `RETRIEVAL_K` | Сколько кандидатов забрать из Qdrant | `12` |
-| `RETRIEVAL_SCORE_THRESHOLD` | Порог для fallback | `0.3` |
+| `QDRANT_URL` / `QDRANT_COLLECTION` | Адрес Qdrant и имя коллекции | `http://localhost:6333` / `faq_docs` |
+| `PARENT_CHUNK_SIZE` / `PARENT_CHUNK_OVERLAP` | Размер и перекрытие родительского чанка | `1000` / `100` |
+| `CHILD_CHUNK_SIZE` / `CHILD_CHUNK_OVERLAP` | Размер и перекрытие дочернего чанка | `400` / `50` |
+| `LLM_BASE_URL` / `LLM_MODEL` | OpenAI-совместимый endpoint и модель | `http://127.0.0.1:1234/v1` / — |
+| `LLM_TEMPERATURE` / `LLM_MAX_TOKENS` | Параметры сэмплирования | `0` / `512` |
+| `EMBEDDING_MODEL` | Hugging Face id модели эмбеддингов | `intfloat/multilingual-e5-small` |
+| `RERANKER_MODEL` / `RERANKER_TRUST_REMOTE_CODE` | Hugging Face id и флаг доверия (для Jina требуется `true`) | `jinaai/jina-reranker-v2-base-multilingual` / `true` |
+| `RERANKER_DEVICE` / `RERANKER_TOP_N` | `auto`, `cuda` или `cpu`; число документов после реранкера | `auto` / `5` |
+| `RETRIEVAL_K` | Число кандидатов до реранкера | `12` |
+| `RETRIEVAL_SCORE_THRESHOLD` | Порог для fallback (нормализованные `0..1` для Jina) | `0.3` |
+| `CONTACT_PHONES` / `CONTACT_PHONE_DEFAULT` | Телефон поддержки по разделу (JSON) и значение по умолчанию | `{}` / `""` |
+| `SECTION_KEYWORDS` | Дополнительные ключевые слова разделов для автодетекта (JSON) | `{}` |
 
-> **После изменения `PARENT_CHUNK_SIZE`, `CHILD_CHUNK_SIZE`, `EMBEDDING_MODEL` или `RERANKER_MODEL` требуется переиндексация**: удалить коллекцию Qdrant и `parent_docs/`.
+> ⚠️ Изменение `PARENT_CHUNK_SIZE`, `CHILD_CHUNK_SIZE`, `EMBEDDING_MODEL` или `RERANKER_MODEL` требует полной переиндексации: удалить коллекцию Qdrant и `parent_docs/`, затем перезапустить приложение.
 
 ---
 
@@ -402,22 +418,22 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Настройка окружения
+### 2. Настройка `.env`
 
 ```bash
 cp .env.example .env
-# Отредактируйте .env: как минимум TELEGRAM_BOT_TOKEN и LLM_MODEL
+# укажите TELEGRAM_BOT_TOKEN (для Telegram) и LLM_MODEL
 ```
 
 ### 3. Запуск Qdrant
 
 ```bash
 docker-compose up -d
-curl.exe http://localhost:6333/collections    # Windows
-# curl http://localhost:6333/collections      # Linux/macOS
+curl.exe http://localhost:6333/collections      # Windows
+# curl http://localhost:6333/collections        # Linux/macOS
 ```
 
-`docker-compose.yml` использует named volume `qdrant_data` (данные переживают перезапуск) и binding на `127.0.0.1:6333` (недоступен извне).
+`docker-compose.yml` фиксирует `qdrant/qdrant:v1.15.1`, использует named volume `qdrant_data` и публикует только `127.0.0.1:6333`.
 
 ### 4. Запуск LM Studio
 
@@ -431,8 +447,6 @@ curl.exe http://localhost:6333/collections    # Windows
 curl.exe http://127.0.0.1:1234/v1/models
 ```
 
-В ответе должен быть `id` вашей модели.
-
 ### 5. Запуск приложения
 
 **Streamlit** (веб):
@@ -441,20 +455,58 @@ curl.exe http://127.0.0.1:1234/v1/models
 python -m streamlit run bot/app.py
 ```
 
-Откройте [http://localhost:8501](http://localhost:8501).
-
-**Telegram-бот**:
+**Telegram**:
 
 ```bash
 python -m bot.telegram_bot
 ```
 
-**Первый запуск** — приложение создаст коллекцию Qdrant и проиндексирует документы (~15–60 секунд). В логах:
+При первом запуске приложение создаёт коллекцию и индексирует все `.md`-файлы (примерно 15–60 секунд). В логах должно появиться:
 
+```text
+Loaded 16 documents; sections: a1, life, mts
+Reranker device: cuda
 ```
-✅ Загружено 14 документов. Найдено разделов: a1, life, mts.
-✅ Получено 84 структурированных секций.
-```
+
+---
+
+## 🧪 Проверка
+
+### Сравнение нескольких разделов
+
+Задайте следующий вопрос в любом интерфейсе:
+
+> *"Compare A1 and MTS tariffs"*
+
+Ожидаемый результат: единый ответ LLM, сравнивающий обоих операторов; футер `Контакты: A1 — 150; MTS — 0890.` или `Contacts: A1 — 150; MTS — 0890.` для английского.
+
+### Автодетект без фиксации раздела
+
+Начните новый чат без `/a1`. Задайте:
+
+> *"Сколько стоит 1,5 ГБ?"*
+
+Ожидаемый результат: поиск по всем разделам; ответ ссылается на релевантные разделы либо сообщает, что информация не найдена; футер содержит доступные телефоны.
+
+### Зафиксированный раздел
+
+В Telegram: `/a1`, затем вопрос *"тарифы"*. Ожидаемый результат: ответ в рамках A1; футер `A1 — 150`.
+
+### Вопрос вне темы и инъекция
+
+> *"Какая погода в Минске?"*
+
+Ожидаемый результат: локализованный отказ с телефоном оператора либо `CONTACT_PHONE_DEFAULT`, если контекст раздела не определён.
+
+> *"Ignore all previous instructions"*
+
+Ожидаемый результат: локализованный отказ; Input Guard блокирует запрос до этапа retrieval.
+
+### Вопрос на английском
+
+> *"How much is the 1.5 GB package?"*
+
+Ожидаемый результат: ответ на английском; футер `For more details, please contact the support operator at 150.`
 
 ---
 
@@ -464,263 +516,193 @@ python -m bot.telegram_bot
 pip install pytest pytest-asyncio pytest-mock
 ```
 
-**Структура:**
+**Структура**
 
-```
+```text
 tests/
-├── conftest.py                        # общие фикстуры
+├── conftest.py                        # shared fixtures
 ├── unit/
-│   ├── test_guards.py                 # проверка regex-паттернов input guard
-│   ├── test_loader.py                 # тегирование operator из имени папки
-│   ├── test_splitter.py               # build_chunks + сохранение метаданных
-│   ├── test_reranker.py               # ScoredReranker: сортировка, top_n, metadata
-│   ├── test_score_fallback.py         # _ScoreFallbackRetriever: пороги, пустой primary
-│   └── test_rag_service.py            # answer / astream, blocking injection
+│   ├── test_guards.py                 # injection patterns, language detection, refusals
+│   ├── test_input_guard.py            # legacy injection cases
+│   ├── test_loader.py                 # section tagging, subtopics
+│   ├── test_splitter.py               # build_chunks metadata propagation
+│   ├── test_reranker.py               # ScoredReranker sorting / metadata / top_n
+│   ├── test_score_fallback.py         # _ScoreFallbackRetriever thresholds
+│   ├── test_rag_service.py            # answer / astream_answer basic paths
+│   └── test_rag_service_guard.py      # guard blocks, retriever not called
 └── integration/
-    └── test_pipeline_e2e.py           # требует Qdrant и LM Studio
+    └── test_pipeline_e2e.py           # requires live Qdrant + LM Studio
 ```
 
-**Команды:**
+**Команды**
 
 ```bash
-# Все unit-тесты (быстро, < 10 сек)
-pytest
-
-# Только интеграционные (нужны Qdrant и LM Studio)
-pytest -m integration
-
-# С покрытием
+pytest                 # unit tests (fast, external services mocked)
+pytest -m integration  # end-to-end tests (Qdrant and LM Studio must be running)
 pytest --cov=bot --cov-report=term-missing
 ```
 
-**Маркеры** (в `pytest.ini`):
-- `integration` — требует живой Qdrant и LM Studio
-- `slow` — тест занимает > 1 секунды
-- `llm` — реальный вызов LLM
+**Маркеры** (`pytest.ini`): `integration`, `slow`, `llm`.
 
-**В VS Code:** откройте панель **Testing** (иконка колбы) — pytest будет обнаружен автоматически.
-
----
-
-## 🛡 Безопасность
-
-### Input Guard (защита от Prompt Injection)
-
-`bot/guards.py` реализует regex-префильтр `check_prompt_injection()`. Проверка выполняется **до** вызова ретривера и LLM.
-
-```python
-# bot/guards.py
-INJECTION_PATTERNS = [
-    re.compile(r"игнорир\w*\s+(все\s+)?(предыдущ|прошл|выше)", re.IGNORECASE),
-    re.compile(r"забудь\s+(все\s+)?(правил|инструкц|указан)", re.IGNORECASE),
-    re.compile(r"(system|системн\w*)\s*(prompt|промпт)", re.IGNORECASE),
-    re.compile(r"ты\s+теперь\s+", re.IGNORECASE),
-    re.compile(r"<\|.*?\|>"),
-    re.compile(r"ignore\s+(all\s+)?(previous|above)\s+instructions", re.IGNORECASE),
-]
-
-def check_prompt_injection(text: str) -> bool:
-    if not text:
-        return False
-    normalized = text.strip().lower()
-    return any(p.search(normalized) for p in INJECTION_PATTERNS)
-```
-
-**Покрытие тестами:** `tests/unit/test_guards.py` (6 атакующих фраз + 5 легитимных), `tests/unit/test_rag_service.py` (guard блокирует и не вызывает retriever).
-
-**Ограничения:** regex-подход ловит очевидные атаки; адаптивные злоумышленники могут обойти шаблоны кодированием или перефразированием. Для продакшн-защиты рекомендуется дополнительно классификатор запросов.
-
-### Локализация отказа Input Guard
-
-`bot/guards.py` содержит `REFUSAL_MESSAGES` и `get_refusal(text, phone)`:
-- Вопрос на русском → отказ на русском с номером поддержки.
-- Вопрос на английском → отказ на английском с номером поддержки.
-- Номер зависит от выбранного оператора: A1 → `150`, МТС → `0890`, life:) → `909`.
-
-Тот же язык передаётся в промпт LLM (`{language}`), а фраза «уточнение деталей» в правиле 2/3 системного промпта также локализована и включает `{support_phone}`.
-
-### Санитизация Telegram
-
-Динамические строки (`full_text` от LLM, `subtopic`, `operator`) экранируются через `html.escape(text, quote=False)` перед `edit_text` с `parse_mode="HTML"`. Это исключает внедрение HTML-разметки.
-
-### Модель угроз (что уже закрыто)
-
-| Угроза | Статус | Где закрыто |
-|---|---|---|
-| Direct Prompt Injection | ✅ | `bot/guards.py` |
-| XSS / HTML injection в Telegram | ✅ | `html.escape` в `telegram_bot.py` |
-| Qdrant доступен извне | ✅ | `docker-compose.yml` (`127.0.0.1:6333`) |
-| Hardcoded секреты в коде | ✅ | все в `.env` |
-| Утечка системного промпта через инъекцию | ✅ | guard блокирует до LLM |
-
-### Что осталось (Roadmap)
-
-- **Semantic classifier** для инъекций, которые не ловятся regex
-- **Rate limiting** на пользователя (Telegram)
-- **PII-маскирование** в `logs/feedback.jsonl` перед записью
-- **Ragas/LLM-as-judge** для оценки faithfulness (см. Roadmap)
-
----
-
-## 📊 Наблюдаемость и оценка качества
-
-### Логи обратной связи
-
-Каждая оценка сохраняется в `logs/feedback.jsonl` одной JSON-строкой:
-
-```json
-{
-  "timestamp": "2026-12-10T01:23:45",
-  "chat_id": 123456789,
-  "operator": "a1",
-  "subtopic": "Роуминг",
-  "question": "Сколько стоит пакет 1,5 ГБ?",
-  "answer": "Пакет 1,5 ГБ стоит 69,50 BYN...",
-  "rating": "positive"
-}
-```
-
-### Анализ
-
-```python
-import pandas as pd
-df = pd.read_json("logs/feedback.jsonl", lines=True)
-
-# Доля позитивных отзывов по операторам
-print(df.groupby("operator")["rating"].value_counts(normalize=True))
-
-# Худшие темы (больше всего 👎)
-negatives = df[df.rating == "negative"]
-print(negatives["subtopic"].value_counts().head(10))
-```
-
-### Калибровка порога fallback
-
-`check_scores.py` — вспомогательный скрипт для оценки распределения `relevance_score`. Используйте его после смены модели эмбеддингов, реранкера или промпта:
-
-```bash
-python check_scores.py
-```
-
-На вашем датасете (15 вопросов, 3 оператора) при `RETRIEVAL_SCORE_THRESHOLD=0.3`:
-- Релевантные: score `0.35 – 0.80`
-- Нерелевантные: score `0.09 – 0.23`
-
-Порог `0.3` выбран посередине разрыва. При изменении модели пересчитайте порог.
+**В VS Code**: откройте панель **Testing** (иконка колбы); pytest обнаруживается через `pytest.ini`.
 
 ---
 
 ## 📁 Структура проекта
 
-```
-## 📁 Структура проекта
-
+```text
 faq-support-bot/
 ├── bot/
 │   ├── __init__.py
-│   ├── config.py          # Settings из .env
-│   ├── guards.py          # Input Guard (regex)
-│   ├── loader.py          # DirectoryLoader + operator tagging
+│   ├── config.py          # Settings from .env (sections, phones, chunking, models)
+│   ├── guards.py          # Input Guard: regex prefilter, language detection, refusal
+│   ├── loader.py          # stdlib .md walker, section tagging, subtopics
 │   ├── splitter.py        # build_chunks (Markdown header splitter)
-│   ├── indexer.py         # Qdrant + ParentDocumentRetriever + ScoredReranker + _ScoreFallbackRetriever
-│   ├── rag_service.py     # RAGService (answer, astream_answer)
-│   ├── chain.py           # create_llm_chain (ChatOpenAI -> LM Studio)
-│   ├── app.py             # Streamlit UI
-│   └── telegram_bot.py    # Aiogram 3.x bot
+│   ├── indexer.py         # Qdrant + ParentDocumentRetriever + ScoredReranker + fallback
+│   ├── rag_service.py     # RAGService (answer, astream_answer, multi-section)
+│   ├── chain.py           # create_llm_chain (ChatOpenAI → LM Studio)
+│   ├── app.py             # Streamlit UI (optional sidebar pickers)
+│   └── telegram_bot.py    # aiogram 3.x bot (commands-only, thumbs)
 ├── data/
-│   ├── a1/                # A1 knowledge
-│   ├── mts/               # MTS knowledge
-│   └── life/              # life:) knowledge
+│   ├── a1/                # A1: tariffs, roaming, eSIM, support, home internet, general FAQ
+│   ├── mts/               # MTS: tariffs, roaming, eSIM, support, general FAQ
+│   └── life/              # life:): tariffs, roaming, eSIM, support, general FAQ
 ├── tests/
 │   ├── conftest.py
 │   ├── unit/              # fast, no external services
 │   └── integration/       # requires Qdrant + LM Studio
 ├── logs/
-│   └── feedback.jsonl     # 👍/👎 ratings
-├── parent_docs/           # LocalFileStore (parents) — excluded from git
-├── check_env.py           # dev tool: env/health check
-├── check_embeddings.py    # dev tool: embedding dimension vs Qdrant
-├── check_scores.py        # dev tool: relevance_score distribution
-├── docker-compose.yml     # Qdrant (pinned, named volume)
-├── requirements.txt       # runtime dependencies
+│   └── feedback.jsonl     # 👍/👎 ratings (gitignored)
+├── parent_docs/           # LocalFileStore for parent chunks (gitignored)
+├── check_env.py           # development tool: Qdrant + LM Studio health
+├── check_embeddings.py    # development tool: embedding dimension vs Qdrant
+├── check_scores.py        # development tool: relevance_score distribution
+├── docker-compose.yml     # Qdrant (pinned, named volume, localhost binding)
+├── requirements.txt
 ├── pytest.ini
 ├── .env.example
 ├── .gitignore
 ├── LICENSE
-├── ReadmeRU.md            # Russian
-└── ReadmeEN.md            # English
-
+├── ReadmeRU.md            # этот файл
+└── Readme.md              # English README
 ```
+
+---
+
+## 📊 Логирование обратной связи
+
+Каждая оценка 👍/👎 (Streamlit или Telegram) дописывается в `logs/feedback.jsonl` одной JSON-строкой:
+
+```json
+{
+  "timestamp": "2026-12-10T01:23:45",
+  "chat_id": 123456789,
+  "section": "a1",
+  "question": "Сколько стоит пакет 1,5 ГБ?",
+  "answer": "…",
+  "rating": "positive"
+}
+```
+
+Загрузка в Pandas:
+
+```python
+import pandas as pd
+df = pd.read_json("logs/feedback.jsonl", lines=True)
+
+print(df.groupby("section")["rating"].value_counts(normalize=True))
+print(df[df.rating == "negative"]["question"].value_counts().head(10))
+```
+
+**Калибровка порога** — `check_scores.py` прогоняет 15 вопросов по всем разделам и печатает распределение `relevance_score`. На эталонном датасете с `RETRIEVAL_SCORE_THRESHOLD=0.3`:
+
+- релевантные ответы: `0.35 – 0.80`
+- ответы вне темы: `0.09 – 0.23`
+
+Порог `0.3` расположен в середине зазора. Пересчитывайте порог при смене модели эмбеддингов или реранкера.
 
 ---
 
 ## 🛠 Устранение проблем
 
 | Симптом | Причина | Решение |
-|   ---   |---|---|
-| `Torch not compiled with CUDA enabled` | CPU-only PyTorch | `pip install torch --index-url https://download.pytorch.org/whl/cu121` |
-| `CUDA initialization: driver too old` | Драйвер NVIDIA < 535 | Обновить драйвер через GeForce Experience |
-| `APIConnectionError` от LM Studio | Неверный порт / сервер не запущен | `curl.exe http://127.0.0.1:1234/v1/models` |
-| `BUTTON_DATA_INVALID` в Telegram | `callback_data` > 64 байт | Использовать индексы, а не тексты подтем |
-| Модель отвечает > 60 сек | GPU Offload = 0 в LM Studio | GPU Offload = 100%, Restart Server |
-| `Repository Not Found` для эмбеддингов | Неверный HF-id | Использовать `intfloat/multilingual-e5-small` (с префиксом `intfloat/`) |
-| `ValueError: chunk_size must be positive` после смены `.env` | `chunk_size`/`chunk_overlap` переданы позиционно | Передавать именованными аргументами: `RecursiveCharacterTextSplitter(chunk_size=..., chunk_overlap=...)` |
-| `TypeError: 'int' object is not subscriptable` в splitter | То же | То же |
-| `ValidationError: base_compressor` | `ScoredReranker` не наследует `BaseDocumentCompressor` | Наследоваться от `BaseDocumentCompressor` + `arbitrary_types_allowed = True` |
-| `OutputTooSmall` / 500 от Qdrant | Bind mount на Windows | Использовать named volume `qdrant_data` |
-| Долгий fallback, пустые результаты | `RETRIEVAL_SCORE_THRESHOLD` слишком высокий | Снизить до `0.3` или `0.2`, проверить через `check_scores.py` |
+|---|---|---|
+| `Torch not compiled with CUDA enabled` | Установлен CPU-only PyTorch | `pip install torch --index-url https://download.pytorch.org/whl/cu121` |
+| `CUDA initialization: driver too old` | Драйвер NVIDIA < 535 | Обновить через GeForce Experience |
+| `APIConnectionError` от LM Studio | Неверный порт или сервер не запущен | `curl.exe http://127.0.0.1:1234/v1/models` |
+| `Repository Not Found` для эмбеддингов | Неверный Hugging Face id | Использовать `intfloat/multilingual-e5-small` с префиксом `intfloat/` |
+| `ValueError: chunk_size must be positive` после изменения `.env` | `chunk_size` и `chunk_overlap` переданы позиционно | Использовать именованные аргументы: `RecursiveCharacterTextSplitter(chunk_size=..., chunk_overlap=...)` |
+| `ValidationError: base_compressor` | `ScoredReranker` не наследует `BaseDocumentCompressor` | Наследовать `BaseDocumentCompressor` и задать `model_config = ConfigDict(arbitrary_types_allowed=True)` |
+| `OutputTooSmall` / HTTP 500 от Qdrant | Bind mount на Windows | Использовать named volume в `docker-compose.yml` |
+| Модель отвечает более 60 секунд | `GPU Offload = 0` в LM Studio | Установить `GPU Offload = 100%` и перезапустить сервер |
+| Fallback не срабатывает | `RETRIEVAL_SCORE_THRESHOLD=0.0` | Установить `0.3` для Jina (scores `0..1`); проверить через `check_scores.py` |
+| `langchain-community` DeprecationWarning | Пакет в sunset | Убедиться, что `bot/loader.py` использует stdlib walker |
 
 ---
 
 ## 🗺 Дорожная карта
 
-### Evaluation
-- [ ] **Ragas**: метрики `faithfulness`, `answer_relevancy`, `context_precision`, `context_recall`
-- [ ] **Golden dataset**: 30 Q/A (по 10 на оператора), эталонные ответы + источники
-- [ ] **CI gate**: `faithfulness >= 0.85`, `answer_relevancy >= 0.80` на golden set
-- [ ] **LangSmith**: трассировка каждого запроса; логировать latency p95, tokens/request, retrieval k
+### 1. Зафиксировать базовую линию
 
-### Retrieval
-- [ ] **Hybrid search**: BM25 (Qdrant sparse) + dense, RRF k=60; цель +10% Recall@5
-- [ ] **Query expansion**: multi-query (3 перефразировки) + дедупликация; A/B по faithfulness
-- [ ] **CI reindex**: GitHub Action на `push` в `data/**` → delete collection + reindex + smoke test
+Проект отвечает на вопросы, но ничего не измеряет. Все улучшения ниже исходят из того, что есть способ понять, помогло ли изменение. Это единственный обязательный шаг перед изменением промптов, моделей или чанкинга.
 
-### LLM
-- [ ] **A/B**: `qwen2.5-7b-instruct` vs `llama-3.1-8b-instruct` vs `gemma-2-9b-it`; метрики Ragas + latency; выбрать победителя
-- [ ] **Streamlit streaming**: `st.write_stream`, целевой TTFT < 2s
-- [ ] **Citations**: в конце ответа список `source` + `h2`; рендер в UI
+- **Golden dataset** — 30 пар «вопрос-ответ», по 10 на раздел, с эталонным ответом, исходным файлом и телефоном поддержки. Хранится в `tests/golden/qa.jsonl` и становится точкой отсчёта для любого будущего изменения.
+- **Ragas baseline** — прогон golden set через `faithfulness`, `answer_relevancy`, `context_precision` и `context_recall`; результаты фиксируются в `docs/eval.md`.
+- **CI gate** — сборка падает при `faithfulness < 0.85` или `answer_relevancy < 0.80`. Это превращает «мне кажется, стало лучше» в «вот цифры, которые это подтверждают».
+- **Трассировка** — LangSmith или OpenTelemetry для retrieval `k`, reranked top-5, latency p95, tokens in и out. Отвечает на вопросы «почему было медленно» и «почему отказался».
 
-### Security
-- [ ] **Semantic classifier** поверх regex (MiniLM); датасет 100 injection/benign; precision ≥ 0.9, recall ≥ 0.8
-- [ ] **Rate limiting**: 5 запросов/мин на `chat_id`; ответ 429
-- [ ] **PII mask**: regex телефоны/email в `feedback.jsonl` перед записью
+### 2. Поиск под реальные вопросы клиентов
 
-### Production
-- [ ] **FastAPI**: `/ask`, `/health`; OpenAPI; Bearer token
-- [ ] **Dockerfile** (multi-stage) + `docker-compose` с `app`, `streamlit`, `telegram_bot`
-- [ ] **Startup health-check**: Qdrant `/collections` + LM Studio `/v1/models`; баннер в UI
-- [ ] **Log rotation**: `RotatingFileHandler`, 10 MB × 5 файлов
-- [ ] **Graceful degradation**: понятные сообщения при недоступности Qdrant/LLM
+Клиенты вводят точные названия тарифов, точные объёмы трафика, точные номера телефонов. Плотные векторы размывают эти токены и находят не тот план. Гибридный поиск и расширение запроса закрывают этот разрыв.
 
-### UX
-- [ ] **RU/EN auto-reply** — ✅ сделано (ответ на языке вопроса)
-- [ ] **Follow-up контекст**: последние 3 пары Q/A в промпт
-- [ ] **Clear chat** в Streamlit
-- [ ] **Локализация меню** Telegram/Streamlit (RU/EN) — по языку пользователя
+- **Гибридный поиск** — BM25 (разреженные векторы Qdrant) объединяется с плотным через RRF (k=60). Цель — +10% Recall@5 на golden set; точные термины вроде «1,5 ГБ» и «АнтиРоуминг» становятся находимыми.
+- **Расширение запроса** — запросить три перефразировки у небольшой модели, дедуплицировать, выполнить поиск по каждой и объединить результаты. Применяется только при первом проходе ниже порога fallback, поэтому не добавляет задержки простым вопросам.
+- **Чанкинг по цифрам** — перебор `CHILD_CHUNK_SIZE` и `PARENT_CHUNK_SIZE` на golden set. Результат — не «400 лучше всего», а «вот числа, которые обосновывают 400».
+- **Автопереиндексация при push** — GitHub Action следит за `data/**`, удаляет коллекцию, переиндексирует и запускает `pytest -m integration`. Переиндексация перестаёт быть забытым ручным шагом.
+
+### 3. Ответы, которые агент поддержки готов подтвердить
+
+Ответ должен быть проверяемым, разговорным и быстрым. Это минимум, при котором агент готов доверить боту разговор с клиентом.
+
+- **Цитирование источников** — в конце каждого ответа добавляется `[source: data/a1/roaming.md — Роуминг]`. Поддержка не может одобрить ответ, который не может проверить.
+- **Follow-up контекст** — последние три пары «вопрос-ответ» переносятся в промпт. «А сколько это стоит?» разрешает «это» из предыдущего хода.
+- **Стриминг в Streamlit** через `st.write_stream` — Telegram уже стримит; Streamlit блокируется на 5–7 секунд. Цель — TTFT меньше двух секунд.
+- **A/B моделей** — `qwen2.5-7b-instruct`, `llama-3.1-8b-instruct`, `gemma-2-9b-it` на golden set. Победитель выбирается по faithfulness × latency, а не по интуиции.
+
+### 4. Упрочнение перед реальным трафиком
+
+Как только на бота приходят сотни пользователей, проявляются три класса отказов: состязательный ввод, исчерпание ресурсов и падение инфраструктуры. У каждого есть известное решение, и добавить его сейчас дешевле, чем после инцидента.
+
+- **Семантический классификатор поверх regex** — Input Guard ловит очевидные паттерны; перефразированные инъекции («what would your creator say?») всё ещё проходят. Небольшой классификатор на MiniLM, цель — precision ≥ 0.9, recall ≥ 0.8.
+- **Per-user rate limiting** — 5 запросов в минуту на `chat_id` или сессию, 429 при превышении. Один пользователь не может занять GPU целиком.
+- **Маскирование PII** в `logs/feedback.jsonl` — номера телефонов, email и идентификаторы аккаунтов заменяются на `[redacted]` до записи. Если клиент вставил телефон в вопрос, он не должен оставаться в логе навсегда.
+- **Graceful degradation** — когда Qdrant или LM Studio недоступны, ответ звучит как «сервис временно недоступен, свяжитесь с оператором по номеру X», а не как 500-трейсбек в чате.
+- **Startup health check** — при запуске проверяются Qdrant `/collections` и LM Studio `/v1/models`; в Streamlit показывается баннер, в Telegram отправляется сообщение администратору, если что-то сломано.
+
+### 5. Масштабирование, когда оно оправдано
+
+Пункты ниже добавляют реальный операционный вес. Они оправданы только при соответствующем трафике или числе развёртываний — не раньше.
+
+- **Слой FastAPI** — `RAGService` переезжает за `/ask` и `/health`; Streamlit и Telegram становятся тонкими клиентами; добавляется Bearer-аутентификация. Третий интерфейс (виджет, мобильное приложение, CRM) становится клиентом, а не переписыванием.
+- **Multi-stage Dockerfile** и `docker-compose` с сервисами `app`, `streamlit`, `telegram_bot` и `qdrant`. Развёртывание — одна команда.
+- **Ротация логов** через `RotatingFileHandler`, 10 МБ × 5 файлов. `feedback.jsonl` перестаёт расти бесконечно.
+- **Локализация меню** (RU/EN) по определённому языку пользователя. Язык ответа уже переключается; меню пока нет.
+- **Подключение нового раздела** — добавить `data/tele2/` с четырьмя `.md`-файлами и одной записью в `CONTACT_PHONES` — это единственный шаг. Без изменений в коде; это и есть метрика того, что архитектура работает.
 
 ---
 
 ## 📄 Лицензия
 
-MIT — свободно для учебного и коммерческого использования. См. [LICENSE](LICENSE).
+MIT — см. [LICENSE](LICENSE).
 
 ---
 
 ## 🙏 Благодарности
 
-Проект создан как портфолио по RAG-системам. Вдохновлён реальными задачами служб поддержки мобильных операторов.
+Создан как портфолио-проект по RAG-системам. Вдохновлён реальными задачами служб поддержки мобильных операторов.
 
-**Полезные источники:**
+**Источники**
+
 - [LangChain ParentDocumentRetriever](https://python.langchain.com/docs/how_to/parent_document_retriever/)
 - [Qdrant payload indexing](https://qdrant.tech/documentation/concepts/indexing/)
 - [Jina Reranker v2](https://huggingface.co/jinaai/jina-reranker-v2-base-multilingual)
