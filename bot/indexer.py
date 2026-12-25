@@ -180,16 +180,22 @@ def get_indexer(vectorstore: QdrantVectorStore) -> ParentDocumentRetriever:
 
 def _make_pdr(
     vectorstore: QdrantVectorStore,
-    section: str,
+    section: str | None,
     subtopic: str | None,
 ) -> ParentDocumentRetriever:
-    """Build a ParentDocumentRetriever scoped to a section (and optional subtopic)."""
-    must = [
-        models.FieldCondition(
-            key="metadata.section",
-            match=models.MatchValue(value=section),
+    """Build a ParentDocumentRetriever with optional section/subtopic filters.
+
+    When both ``section`` and ``subtopic`` are ``None`` no Qdrant filter is
+    applied — the retriever searches across every section.
+    """
+    must = []
+    if section:
+        must.append(
+            models.FieldCondition(
+                key="metadata.section",
+                match=models.MatchValue(value=section),
+            )
         )
-    ]
     if subtopic:
         must.append(
             models.FieldCondition(
@@ -197,34 +203,38 @@ def _make_pdr(
                 match=models.MatchValue(value=subtopic),
             )
         )
+
+    search_kwargs: dict = {"k": settings.RETRIEVAL_K}
+    if must:
+        search_kwargs["filter"] = models.Filter(must=must)
+
     return ParentDocumentRetriever(
         vectorstore=vectorstore,
         docstore=_docstore,
         child_splitter=_child_splitter,
         parent_splitter=_parent_splitter,
-        search_kwargs={
-            "k": settings.RETRIEVAL_K,
-            "filter": models.Filter(must=must),
-        },
+        search_kwargs=search_kwargs,
     )
 
 
 def build_retriever(
     vectorstore: QdrantVectorStore,
-    section: str,
+    section: str | None = None,
     subtopic: str | None = None,
 ):
-    """Return a retriever with reranking and score-based fallback.
+    """Build a retriever for the given section/subtopic.
 
-    When ``subtopic`` is given, the primary retriever is scoped to that
-    subtopic; a section-wide retriever is attached as fallback in case the
-    primary results are empty or below ``RETRIEVAL_SCORE_THRESHOLD``.
+    * If ``section`` is ``None``: no section filter — search all sections.
+    * If ``subtopic`` is given: primary is scoped to (section, subtopic).
+      Fallback to the section-only retriever is attached only when both
+      ``section`` and ``subtopic`` are present (otherwise there is no narrower
+      scope to fall back from).
     """
     primary = ContextualCompressionRetriever(
         base_compressor=_reranker,
         base_retriever=_make_pdr(vectorstore, section, subtopic),
     )
-    if not subtopic:
+    if not subtopic or not section:
         return primary
 
     fallback = ContextualCompressionRetriever(
