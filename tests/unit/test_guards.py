@@ -74,3 +74,22 @@ def test_phone_for_section_falls_back_to_default(monkeypatch):
     monkeypatch.setattr(settings, "CONTACT_PHONE_DEFAULT", "000")
     assert settings.phone_for("a1") == "150"
     assert settings.phone_for("unknown-section") == "000"
+
+def test_detect_sections(monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "SECTION_KEYWORDS",
+        {"a1": ["a1", "а1"], "mts": ["мтс", "mts"], "life": ["life", "лайф"]},
+    )
+    assert settings.detect_sections("Сколько стоит A1?") == ["a1"]
+    assert settings.detect_sections("МТС роуминг") == ["mts"]
+    assert settings.detect_sections("лайф тарифы") == ["life"]
+    assert settings.detect_sections("Как позвонить?") == []
+    assert set(settings.detect_sections("A1 vs МТС")) == {"a1", "mts"}
+
+
+def test_detect_sections_empty(monkeypatch):
+    monkeypatch.setattr(settings, "SECTION_KEYWORDS", {})
+    assert settings.detect_sections("A1 тариф") == []
+    assert settings.detect_sections("") == []
+    assert settings.detect_sections(None) == []
