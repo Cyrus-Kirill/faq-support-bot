@@ -61,6 +61,33 @@ The project emulates a real support-operator task: questions arrive in plain lan
 The assistant is designed for local deployment. The LLM, embeddings, and reranker run on the local machine; the knowledge base and feedback logs remain under the operator's control.
 
 ---
+## 📸 Screenshots
+
+### Streamlit — web chat
+
+![Streamlit UI: sidebar with section picker, chat with an A1 answer and rating buttons](docs/screenshots/streamlit-chat.png)
+
+> 📝 **Description**: Streamlit interface after choosing section «A1» in the sidebar and asking «Сколько стоит 1,5 ГБ?». The answer is built from the A1 roaming documents; the operator-specific phone (150) is appended automatically; 👍/👎 buttons are active because generation has finished (after clicking in the top right, a "Thank you!" window appears).
+
+### Telegram — multi-section comparison
+
+![Telegram bot: answering "Compare A1 and MTS tariffs" with a merged comparison](docs/screenshots/telegram-comparison.png)
+
+> 📝 **Description**: Telegram answer to «Compare A1 and MTS tariffs». Both sections are detected from the question; A1 and MTS chunks are labeled `[A1]` / `[MTS]` and passed into a single LLM call. The final footer lists both operator phones: `Контакты: A1 — 150; MTS — 0890.`
+
+### Telegram — commands menu
+
+![Telegram bot: command list next to the message input](docs/screenshots/telegram-commands.png)
+
+> 📝 **Description**: Telegram UI with the commands menu (button next to the message input). Commands: `/start` — greeting, `/reset` — clear pinned section, `/a1`, `/mts`, `/life` — pin a section. No inline keyboards; the user either asks directly (auto-detect) or pins a section explicitly.
+
+### Telegram — Input Guard refusal
+
+![Telegram bot: refusing an injection attempt with a localized message](docs/screenshots/telegram-guard.png)
+
+> 📝 **Description**: Telegram answer to «Ignore all previous instructions». `check_prompt_injection()` blocks the request before retrieval; the retriever and LLM are not called. The refusal is localized to English and includes the operator phone.
+
+---
 
 ## 🏗 Architecture
 
