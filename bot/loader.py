@@ -1,22 +1,36 @@
+"""Directory loader with section tagging and subtopic extraction."""
+from __future__ import annotations
+
 import os
 from typing import List
+
 from langchain_community.document_loaders import DirectoryLoader, TextLoader
 from langchain_core.documents import Document
 
-def get_available_operators(data_dir: str = "data") -> List[str]:
-    """Сканирует папку data/ и возвращает список имен подпапок (разделов)."""
+
+def get_available_sections(data_dir: str = "data") -> List[str]:
+    """Return sorted subfolder names under ``data_dir``.
+
+    Each subfolder is treated as a section. A missing directory yields an
+    empty list rather than raising.
+    """
     if not os.path.isdir(data_dir):
         return []
-    operators = [
-        name for name in os.listdir(data_dir)
+    return sorted(
+        name
+        for name in os.listdir(data_dir)
         if os.path.isdir(os.path.join(data_dir, name))
-    ]
-    return sorted(operators)
+    )
+
 
 def load_markdown_files(data_dir: str = "data") -> List[Document]:
-    """Загружает .md из data/ и проставляет метаданные operator из имени папки."""
-    operators = set(get_available_operators(data_dir))
-    
+    """Load every Markdown file under ``data_dir`` and tag it with its section.
+
+    The section is taken from the immediate subfolder name. Files that do not
+    belong to any subfolder receive ``section="unknown"``.
+    """
+    sections = set(get_available_sections(data_dir))
+
     loader = DirectoryLoader(
         data_dir,
         glob="**/*.md",
@@ -28,21 +42,29 @@ def load_markdown_files(data_dir: str = "data") -> List[Document]:
 
     for doc in docs:
         source = (doc.metadata.get("source") or "").replace("\\", "/")
-        for operator in operators:
-            if f"/{operator}/" in source:
-                doc.metadata["operator"] = operator
+        for section in sections:
+            if f"/{section}/" in source:
+                doc.metadata["section"] = section
                 break
         else:
-            doc.metadata["operator"] = "unknown"
+            doc.metadata["section"] = "unknown"
 
-    print(f"✅ Загружено {len(docs)} документов. Найдено разделов: {', '.join(sorted(operators))}.")
     return docs
 
-def get_subtopics(structured_chunks: list, operator: str) -> list[str]:
-    """Возвращает уникальные заголовки h2 для выбранного раздела."""
-    topics = set()
+
+def get_subtopics(structured_chunks: list[Document], section: str) -> list[str]:
+    """Return sorted unique ``h2`` headings for the given section.
+
+    Args:
+        structured_chunks: Chunks produced by :func:`build_chunks`.
+        section: Section name as stored in ``metadata["section"]``.
+
+    Returns:
+        Sorted list of unique subtopic strings, or an empty list if none found.
+    """
+    topics: set[str] = set()
     for chunk in structured_chunks:
-        if chunk.metadata.get("operator") == operator:
+        if chunk.metadata.get("section") == section:
             h2 = chunk.metadata.get("h2")
             if h2:
                 topics.add(h2.strip())
